@@ -26,8 +26,8 @@ func subRecordFromModel(s *ridmodels.Subscription, updatedAt time.Time) *subscri
 		NotificationIndex: s.NotificationIndex,
 		Owner:             s.Owner,
 		Cells:             slices.Clone(s.Cells),
-		StartTime:         utils.ClonePtr(s.StartTime),
-		EndTime:           utils.ClonePtr(s.EndTime),
+		StartTime:         *s.StartTime,
+		EndTime:           *s.EndTime,
 		AltitudeHi:        utils.ClonePtr(s.AltitudeHi), // TODO: As noted during review, altitudes seems unused.
 		AltitudeLo:        utils.ClonePtr(s.AltitudeLo),
 		Writer:            s.Writer,
@@ -41,13 +41,15 @@ func (rec *subscriptionRecord) toModel() *ridmodels.Subscription {
 		URL:               rec.URL,
 		NotificationIndex: rec.NotificationIndex,
 		Owner:             rec.Owner,
-		Cells:             slices.Clone(rec.Cells),
-		StartTime:         utils.ClonePtr(rec.StartTime),
-		EndTime:           utils.ClonePtr(rec.EndTime),
 		Version:           dssmodels.VersionFromTime(rec.UpdatedAt),
-		AltitudeHi:        utils.ClonePtr(rec.AltitudeHi),
-		AltitudeLo:        utils.ClonePtr(rec.AltitudeLo),
 		Writer:            rec.Writer,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells:      slices.Clone(rec.Cells),
+			StartTime:  new(rec.StartTime),
+			EndTime:    new(rec.EndTime),
+			AltitudeHi: utils.ClonePtr(rec.AltitudeHi),
+			AltitudeLo: utils.ClonePtr(rec.AltitudeLo),
+		},
 	}
 }
 
@@ -67,7 +69,7 @@ func (r *repo) InsertSubscription(ctx context.Context, s *ridmodels.Subscription
 		return nil, stacktrace.NewError("Subscription with id %s already exists", s.ID)
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	rec := subRecordFromModel(s, now)
 	r.state.Subscriptions[s.ID] = rec
@@ -83,7 +85,7 @@ func (r *repo) UpdateSubscription(ctx context.Context, s *ridmodels.Subscription
 		return nil, nil
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	rec := subRecordFromModel(s, now)
 	rec.Owner = prev.Owner // It's not possible to update the owner of a subscription, this ensure it's to changed to a new value.
@@ -111,7 +113,7 @@ func (r *repo) liveSubscriptionsInCells(now time.Time, cells s2.CellUnion, owner
 			if owner != nil && rec.Owner != *owner {
 				continue
 			}
-			if rec.EndTime == nil || rec.EndTime.Before(now) { // TODO: Don't allow endtime to be null, see #1492
+			if rec.EndTime.Before(now) {
 				continue
 			}
 			if !overlaps(rec.Cells, want) {
@@ -137,14 +139,14 @@ func (r *repo) searchSubscriptions(ctx context.Context, cells s2.CellUnion, owne
 		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "no location provided")
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	var out []*ridmodels.Subscription
 	for rec := range r.liveSubscriptionsInCells(now, cells, owner) {
 		out = append(out, rec.toModel())
 
-		if len(out) > dssmodels.MaxResultLimit { // This mimics sqlstore behaviour, but it's not very good.
-			break
+		if len(out) > dssmodels.MaxResultLimit {
+			return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "More than %d subscriptions match", dssmodels.MaxResultLimit)
 		}
 	}
 	return out, nil
@@ -154,7 +156,7 @@ func (r *repo) searchSubscriptions(ctx context.Context, cells s2.CellUnion, owne
 // subscription in the given cells.
 func (r *repo) UpdateNotificationIdxsInCells(ctx context.Context, cells s2.CellUnion) ([]*ridmodels.Subscription, error) {
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	var out []*ridmodels.Subscription
 	for rec := range r.liveSubscriptionsInCells(now, cells, nil) {
@@ -166,7 +168,7 @@ func (r *repo) UpdateNotificationIdxsInCells(ctx context.Context, cells s2.CellU
 
 func (r *repo) MaxSubscriptionCountInCellsByOwner(ctx context.Context, cells s2.CellUnion, owner dssmodels.Owner) (int, error) {
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	want := cellSet(cells)
 	counts := make(map[s2.CellID]int, len(cells))
@@ -183,9 +185,12 @@ func (r *repo) MaxSubscriptionCountInCellsByOwner(ctx context.Context, cells s2.
 	return slices.Max(slices.Collect(maps.Values(counts))), nil
 }
 
-func (r *repo) ListExpiredSubscriptions(_ context.Context, writer string, threshold time.Time) ([]*ridmodels.Subscription, error) {
-	// TODO: This mimics sqlstore inconsistency of not limiting results there, compared to ISAs. Should it be normalized?
-	return listExpired[ridmodels.Subscription](r.state.Subscriptions, writer, threshold, 0), nil
+func (r *repo) ListExpiredSubscriptions(_ context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	return listExpired(r.state.Subscriptions, threshold), nil
+}
+
+func (r *repo) DeleteExpiredSubscriptions(_ context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	return deleteExpired(r.state.Subscriptions, threshold, limit), nil
 }
 
 func (r *repo) CountSubscriptions(_ context.Context) (int64, error) {

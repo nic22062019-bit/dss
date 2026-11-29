@@ -6,7 +6,7 @@ import (
 
 	"github.com/golang/geo/s2"
 	"github.com/interuss/dss/pkg/scd/models"
-	"github.com/jackc/pgx/v5"
+	"github.com/interuss/dss/pkg/scd/repos"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,19 +32,19 @@ func TestConstraintUpsertGetDelete(t *testing.T) {
 	require.NoError(t, r.DeleteConstraint(ctx, constraintId))
 
 	_, err = r.GetConstraint(ctx, constraintId)
-	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.ErrorIs(t, err, repos.ErrNotFound)
 }
 
-func TestConstraintGetMissingReturnsErrNoRows(t *testing.T) {
+func TestConstraintGetMissingReturnsErrNotFound(t *testing.T) {
 	r := setUpStore(t)
 	_, err := r.GetConstraint(writeCtx(), constraintId)
-	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.ErrorIs(t, err, repos.ErrNotFound)
 }
 
-func TestConstraintDeleteMissingReturnsErrNoRows(t *testing.T) {
+func TestConstraintDeleteMissingReturnsErrNotFound(t *testing.T) {
 	r := setUpStore(t)
 	err := r.DeleteConstraint(writeCtx(), constraintId)
-	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.ErrorIs(t, err, repos.ErrNotFound)
 }
 
 func TestSearchConstraints(t *testing.T) {
@@ -54,19 +54,19 @@ func TestSearchConstraints(t *testing.T) {
 	require.NoError(t, err)
 
 	// Overlapping volume with no time bounds matches.
-	res, err := r.SearchConstraints(ctx, volume4D(cells, nil, nil, nil, nil))
+	res, err := r.SearchConstraints(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 
 	// Time window after the constraint's end excludes it.
 	afterStart := endTime.Add(time.Hour)
 	afterEnd := afterStart.Add(time.Hour)
-	res, err = r.SearchConstraints(ctx, volume4D(cells, &afterStart, &afterEnd, nil, nil))
+	res, err = r.SearchConstraints(ctx, cellsVolume4D(cells, &afterStart, &afterEnd, nil, nil))
 	require.NoError(t, err)
 	require.Empty(t, res)
 
 	// No covering cells returns an empty (non-nil) slice.
-	res, err = r.SearchConstraints(ctx, volume4D(s2.CellUnion{}, nil, nil, nil, nil))
+	res, err = r.SearchConstraints(ctx, cellsVolume4D(s2.CellUnion{}, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.Empty(t, res)

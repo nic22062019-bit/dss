@@ -59,7 +59,7 @@ func init() {
 	)
 }
 
-func (c *repo) fetchSubscriptions(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) ([]*scdmodels.Subscription, error) {
+func (c *repo) fetchSubscriptions(ctx context.Context, q dsssql.Queryable, query string, args ...any) ([]*scdmodels.Subscription, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error in query: %s", query)
@@ -70,7 +70,7 @@ func (c *repo) fetchSubscriptions(ctx context.Context, q dsssql.Queryable, query
 	var cids []int64
 	for rows.Next() {
 		var (
-			s         = new(scdmodels.Subscription)
+			s         = &scdmodels.Subscription{CellsVolume4D: &dssmodels.CellsVolume4D{}}
 			updatedAt time.Time
 			version   int
 		)
@@ -109,7 +109,7 @@ func (c *repo) fetchSubscriptions(ctx context.Context, q dsssql.Queryable, query
 	return payload, nil
 }
 
-func (c *repo) fetchSubscription(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) (*scdmodels.Subscription, error) {
+func (c *repo) fetchSubscription(ctx context.Context, q dsssql.Queryable, query string, args ...any) (*scdmodels.Subscription, error) {
 	subs, err := c.fetchSubscriptions(ctx, q, query, args...)
 	if err != nil {
 		return nil, err
@@ -148,14 +148,6 @@ func (c *repo) fetchSubscriptionByID(ctx context.Context, q dsssql.Queryable, id
 func (c *repo) pushSubscription(ctx context.Context, q dsssql.Queryable, s *scdmodels.Subscription) (*scdmodels.Subscription, error) {
 	var (
 		upsertQuery = fmt.Sprintf(`
-		WITH v AS (
-			SELECT
-				version
-			FROM
-				scd_subscriptions
-			WHERE
-				id = $1::uuid
-		)
 		INSERT INTO
 		  scd_subscriptions
 		  (%s)
@@ -181,12 +173,9 @@ func (c *repo) pushSubscription(ctx context.Context, q dsssql.Queryable, s *scdm
 	)
 
 	cids := make([]int64, len(s.Cells))
-	// TODO get rid of clevels?
-	clevels := make([]int, len(s.Cells))
 
 	for i, cell := range s.Cells {
 		cids[i] = int64(cell)
-		clevels[i] = cell.Level()
 	}
 
 	id, err := s.ID.PgUUID()
@@ -206,15 +195,15 @@ func (c *repo) pushSubscription(ctx context.Context, q dsssql.Queryable, s *scdm
 		s.EndTime,
 		cids)
 
-	if c.timeBasedNotificationIndex {
-		s.NotificationIndex = dsssql.MillisSinceMidnight()
-	}
-
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error fetching Subscription from upsert query")
 	}
 	if s == nil {
 		return nil, stacktrace.NewError("Upsert query did not return a Subscription")
+	}
+
+	if c.timeBasedNotificationIndex {
+		s.NotificationIndex = dsssql.MillisSinceMidnight()
 	}
 
 	return s, nil
@@ -269,7 +258,7 @@ func (c *repo) DeleteSubscription(ctx context.Context, id dssmodels.ID) error {
 }
 
 // Implements SubscriptionStore.SearchSubscriptions
-func (c *repo) SearchSubscriptions(ctx context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.Subscription, error) {
+func (c *repo) SearchSubscriptions(ctx context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.Subscription, error) {
 	var (
 		query = fmt.Sprintf(`
 			SELECT
@@ -285,19 +274,12 @@ func (c *repo) SearchSubscriptions(ctx context.Context, v4d *dssmodels.Volume4D)
 				LIMIT $4`, subscriptionFieldsWithPrefix)
 	)
 
-	// TODO: Lazily calculate & cache spatial covering so that it is only ever
-	// computed once on a particular Volume4D
-	cells, err := v4d.CalculateSpatialCovering()
-	if err != nil {
-		return nil, stacktrace.Propagate(err, "Could not calculate spatial covering")
-	}
-
-	if len(cells) == 0 {
+	if len(cellsVolume.Cells) == 0 {
 		return nil, nil
 	}
 
 	subscriptions, err := c.fetchSubscriptions(
-		ctx, c.q, query, dsssql.CellUnionToCellIds(cells), v4d.StartTime, v4d.EndTime, dssmodels.MaxResultLimit)
+		ctx, c.q, query, dsssql.CellUnionToCellIds(cellsVolume.Cells), cellsVolume.StartTime, cellsVolume.EndTime, dssmodels.MaxResultLimit)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Unable to fetch Subscriptions")
 	}
@@ -305,10 +287,10 @@ func (c *repo) SearchSubscriptions(ctx context.Context, v4d *dssmodels.Volume4D)
 	return subscriptions, nil
 }
 
-// IncrementNotificationIndicesForOperationalIntents finds the Subscriptions in v4d that
+// IncrementNotificationIndicesForOperationalIntents finds the Subscriptions in cellsVolume that
 // want operational intent notifications, increments their notification index and returns
 // them with the new index..
-func (c *repo) IncrementNotificationIndicesForOperationalIntents(ctx context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.Subscription, error) {
+func (c *repo) IncrementNotificationIndicesForOperationalIntents(ctx context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.Subscription, error) {
 
 	var query string
 
@@ -347,21 +329,17 @@ func (c *repo) IncrementNotificationIndicesForOperationalIntents(ctx context.Con
 
 	}
 
-	cells, err := v4d.CalculateSpatialCovering()
-	if err != nil {
-		return nil, stacktrace.Propagate(err, "Could not calculate spatial covering")
-	}
-	if len(cells) == 0 {
+	if len(cellsVolume.Cells) == 0 {
 		return nil, nil
 	}
-	return c.fetchSubscriptions(ctx, c.q, query, dsssql.CellUnionToCellIds(cells), v4d.StartTime, v4d.EndTime)
+	return c.fetchSubscriptions(ctx, c.q, query, dsssql.CellUnionToCellIds(cellsVolume.Cells), cellsVolume.StartTime, cellsVolume.EndTime)
 
 }
 
-// IncrementNotificationIndicesForConstraints finds the Subscriptions in v4d that want
+// IncrementNotificationIndicesForConstraints finds the Subscriptions in cellsVolume that want
 // constraint notifications, increments their notification index and returns them with the
 // new index.
-func (c *repo) IncrementNotificationIndicesForConstraints(ctx context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.Subscription, error) {
+func (c *repo) IncrementNotificationIndicesForConstraints(ctx context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.Subscription, error) {
 
 	var query string
 
@@ -400,16 +378,12 @@ func (c *repo) IncrementNotificationIndicesForConstraints(ctx context.Context, v
 
 	}
 
-	cells, err := v4d.CalculateSpatialCovering()
-	if err != nil {
-		return nil, stacktrace.Propagate(err, "Could not calculate spatial covering")
-	}
-	if len(cells) == 0 {
+	if len(cellsVolume.Cells) == 0 {
 		return nil, nil
 	}
 
 	return c.fetchSubscriptions(
-		ctx, c.q, query, dsssql.CellUnionToCellIds(cells), v4d.StartTime, v4d.EndTime)
+		ctx, c.q, query, dsssql.CellUnionToCellIds(cellsVolume.Cells), cellsVolume.StartTime, cellsVolume.EndTime)
 }
 
 // lockStripes is the number of rows of the scd_locks table used by the hash lock option, cells
@@ -581,31 +555,51 @@ func (c *repo) LockSubscriptionsOnCells(ctx context.Context, cells s2.CellUnion,
 	return nil
 }
 
-// ListExpiredSubscriptions lists all subscriptions older than the threshold.
+// ListExpiredSubscriptions lists the IDs of all subscriptions older than the threshold.
 // Their age is determined by their end time, or by their update time if they do not have an end time.
-func (c *repo) ListExpiredSubscriptions(ctx context.Context, threshold time.Time) ([]*scdmodels.Subscription, error) {
-	expiredSubsQuery := fmt.Sprintf(`
+func (c *repo) ListExpiredSubscriptions(ctx context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	expiredSubsQuery := `
         SELECT
-            %s
+            id
         FROM
             scd_subscriptions
         WHERE
-            scd_subscriptions.ends_at IS NOT NULL AND scd_subscriptions.ends_at <= $1
+            ends_at IS NOT NULL AND ends_at <= $1
             OR
-            scd_subscriptions.ends_at IS NULL AND scd_subscriptions.updated_at <= $1 -- use last update time as reference if there is no end time
-        LIMIT $2`, subscriptionFieldsWithPrefix)
+            ends_at IS NULL AND updated_at <= $1 -- use last update time as reference if there is no end time`
 
-	subscriptions, err := c.fetchSubscriptions(
-		ctx, c.q, expiredSubsQuery,
-		threshold,
-		dssmodels.MaxResultLimit,
-	)
+	ids, err := dsssql.FetchIDs(ctx, c.q, expiredSubsQuery, threshold)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Unable to fetch Subscriptions")
 	}
 
-	return subscriptions, nil
+	return ids, nil
+}
 
+// DeleteExpiredSubscriptions deletes up to `limit` expired subscriptions and returns the IDs of the deleted subscriptions. A limit of 0 means unlimited.
+// Age is determined by their end time, or by their update time if they do not have an end time.
+func (c *repo) DeleteExpiredSubscriptions(ctx context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	expiredQuery, args := dsssql.AppendLimitClause(`
+			SELECT id
+			FROM scd_subscriptions
+			WHERE
+				(ends_at IS NOT NULL AND ends_at <= $1)
+				OR
+				(ends_at IS NULL AND updated_at <= $1)`, []any{threshold}, limit)
+
+	deleteExpiredQuery := fmt.Sprintf(`
+		WITH expired AS (%s
+		)
+		DELETE FROM scd_subscriptions
+		WHERE id IN (SELECT id FROM expired)
+		RETURNING id`, expiredQuery)
+
+	ids, err := dsssql.FetchIDs(ctx, c.q, deleteExpiredQuery, args...)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "Unable to delete expired Subscriptions")
+	}
+
+	return ids, nil
 }
 
 func (c *repo) CountSubscriptions(ctx context.Context) (int64, error) {

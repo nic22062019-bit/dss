@@ -175,7 +175,7 @@ type QueryOperationalIntentReferencesRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const QueryOperationalIntentReferencesOperationID = "QueryOperationalIntentReferences"
+const QueryOperationalIntentReferencesOperationID = "scdv1.QueryOperationalIntentReferences"
 
 func (request *QueryOperationalIntentReferencesRequest) OperationID() string {
 	return QueryOperationalIntentReferencesOperationID
@@ -189,10 +189,10 @@ type QueryOperationalIntentReferencesResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested area was too large.
 	Response413 *ErrorResponse
@@ -212,7 +212,7 @@ type GetOperationalIntentReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetOperationalIntentReferenceOperationID = "GetOperationalIntentReference"
+const GetOperationalIntentReferenceOperationID = "scdv1.GetOperationalIntentReference"
 
 func (request *GetOperationalIntentReferenceRequest) OperationID() string {
 	return GetOperationalIntentReferenceOperationID
@@ -226,10 +226,10 @@ type GetOperationalIntentReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested Entity could not be found.
 	Response404 *ErrorResponse
@@ -255,7 +255,7 @@ type CreateOperationalIntentReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const CreateOperationalIntentReferenceOperationID = "CreateOperationalIntentReference"
+const CreateOperationalIntentReferenceOperationID = "scdv1.CreateOperationalIntentReference"
 
 func (request *CreateOperationalIntentReferenceRequest) OperationID() string {
 	return CreateOperationalIntentReferenceOperationID
@@ -270,10 +270,10 @@ type CreateOperationalIntentReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * The provided key did not prove knowledge of all current and relevant airspace Entities
 	// * Despite repeated attempts, the DSS was unable to complete the update because of other simultaneous changes.
@@ -309,7 +309,7 @@ type UpdateOperationalIntentReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const UpdateOperationalIntentReferenceOperationID = "UpdateOperationalIntentReference"
+const UpdateOperationalIntentReferenceOperationID = "scdv1.UpdateOperationalIntentReference"
 
 func (request *UpdateOperationalIntentReferenceRequest) OperationID() string {
 	return UpdateOperationalIntentReferenceOperationID
@@ -324,10 +324,10 @@ type UpdateOperationalIntentReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * The provided key did not prove knowledge of all current and relevant airspace Entities
 	// * The provided `ovn` does not match the current version of the existing operational intent.
@@ -358,7 +358,7 @@ type DeleteOperationalIntentReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const DeleteOperationalIntentReferenceOperationID = "DeleteOperationalIntentReference"
+const DeleteOperationalIntentReferenceOperationID = "scdv1.DeleteOperationalIntentReference"
 
 func (request *DeleteOperationalIntentReferenceRequest) OperationID() string {
 	return DeleteOperationalIntentReferenceOperationID
@@ -373,10 +373,10 @@ type DeleteOperationalIntentReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested Entity could not be found.
 	Response404 *ErrorResponse
@@ -406,7 +406,7 @@ type QueryConstraintReferencesRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const QueryConstraintReferencesOperationID = "QueryConstraintReferences"
+const QueryConstraintReferencesOperationID = "scdv1.QueryConstraintReferences"
 
 func (request *QueryConstraintReferencesRequest) OperationID() string {
 	return QueryConstraintReferencesOperationID
@@ -420,10 +420,10 @@ type QueryConstraintReferencesResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested area was too large.
 	Response413 *ErrorResponse
@@ -443,7 +443,7 @@ type GetConstraintReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetConstraintReferenceOperationID = "GetConstraintReference"
+const GetConstraintReferenceOperationID = "scdv1.GetConstraintReference"
 
 func (request *GetConstraintReferenceRequest) OperationID() string {
 	return GetConstraintReferenceOperationID
@@ -457,10 +457,10 @@ type GetConstraintReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested Entity could not be found.
 	Response404 *ErrorResponse
@@ -486,7 +486,7 @@ type CreateConstraintReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const CreateConstraintReferenceOperationID = "CreateConstraintReference"
+const CreateConstraintReferenceOperationID = "scdv1.CreateConstraintReference"
 
 func (request *CreateConstraintReferenceRequest) OperationID() string {
 	return CreateConstraintReferenceOperationID
@@ -501,10 +501,10 @@ type CreateConstraintReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * A constraint with the provided ID already exists.
 	// * Despite repeated attempts, the DSS was unable to complete the update because of other simultaneous changes.
@@ -537,7 +537,7 @@ type UpdateConstraintReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const UpdateConstraintReferenceOperationID = "UpdateConstraintReference"
+const UpdateConstraintReferenceOperationID = "scdv1.UpdateConstraintReference"
 
 func (request *UpdateConstraintReferenceRequest) OperationID() string {
 	return UpdateConstraintReferenceOperationID
@@ -552,10 +552,10 @@ type UpdateConstraintReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * The provided `ovn` does not match the current version of the existing constraint.
 	// * Despite repeated attempts, the DSS was unable to complete the update because of other simultaneous changes.
@@ -582,7 +582,7 @@ type DeleteConstraintReferenceRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const DeleteConstraintReferenceOperationID = "DeleteConstraintReference"
+const DeleteConstraintReferenceOperationID = "scdv1.DeleteConstraintReference"
 
 func (request *DeleteConstraintReferenceRequest) OperationID() string {
 	return DeleteConstraintReferenceOperationID
@@ -597,10 +597,10 @@ type DeleteConstraintReferenceResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested Entity could not be found.
 	Response404 *ErrorResponse
@@ -627,7 +627,7 @@ type QuerySubscriptionsRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const QuerySubscriptionsOperationID = "QuerySubscriptions"
+const QuerySubscriptionsOperationID = "scdv1.QuerySubscriptions"
 
 func (request *QuerySubscriptionsRequest) OperationID() string { return QuerySubscriptionsOperationID }
 
@@ -639,10 +639,10 @@ type QuerySubscriptionsResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested area was too large.
 	Response413 *ErrorResponse
@@ -662,7 +662,7 @@ type GetSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetSubscriptionOperationID = "GetSubscription"
+const GetSubscriptionOperationID = "scdv1.GetSubscription"
 
 func (request *GetSubscriptionRequest) OperationID() string { return GetSubscriptionOperationID }
 
@@ -674,10 +674,10 @@ type GetSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// A subscription with the specified ID was not found.
 	Response404 *ErrorResponse
@@ -703,7 +703,7 @@ type CreateSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const CreateSubscriptionOperationID = "CreateSubscription"
+const CreateSubscriptionOperationID = "scdv1.CreateSubscription"
 
 func (request *CreateSubscriptionRequest) OperationID() string { return CreateSubscriptionOperationID }
 
@@ -716,11 +716,11 @@ type CreateSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
 	// * Client attempted to request notifications for an Entity type to which the scopes included in the access token do not provide access.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * A subscription with the specified ID already exists.
 	// * Despite repeated attempts, the DSS was unable to complete the update because of other simultaneous changes.
@@ -750,7 +750,7 @@ type UpdateSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const UpdateSubscriptionOperationID = "UpdateSubscription"
+const UpdateSubscriptionOperationID = "scdv1.UpdateSubscription"
 
 func (request *UpdateSubscriptionRequest) OperationID() string { return UpdateSubscriptionOperationID }
 
@@ -763,11 +763,11 @@ type UpdateSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
 	// * Client attempted to request notifications for an Entity type to which the scopes included in the access token do not provide access.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * A subscription with the specified ID already exists and is managed by a different client.
 	// * The provided `version` does not match the current subscription.
@@ -792,7 +792,7 @@ type DeleteSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const DeleteSubscriptionOperationID = "DeleteSubscription"
+const DeleteSubscriptionOperationID = "scdv1.DeleteSubscription"
 
 func (request *DeleteSubscriptionRequest) OperationID() string { return DeleteSubscriptionOperationID }
 
@@ -804,10 +804,10 @@ type DeleteSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// A subscription with the specified ID was not found.
 	Response404 *ErrorResponse
@@ -835,7 +835,7 @@ type MakeDssReportRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const MakeDssReportOperationID = "MakeDssReport"
+const MakeDssReportOperationID = "scdv1.MakeDssReport"
 
 func (request *MakeDssReportRequest) OperationID() string { return MakeDssReportOperationID }
 
@@ -848,10 +848,10 @@ type MakeDssReportResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The client issued too many requests in a short period of time.
 	Response429 *ErrorResponse
@@ -868,7 +868,7 @@ type GetUssAvailabilityRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetUssAvailabilityOperationID = "GetUssAvailability"
+const GetUssAvailabilityOperationID = "scdv1.GetUssAvailability"
 
 func (request *GetUssAvailabilityRequest) OperationID() string { return GetUssAvailabilityOperationID }
 
@@ -880,10 +880,10 @@ type GetUssAvailabilityResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The client issued too many requests in a short period of time.
 	Response429 *ErrorResponse
@@ -906,7 +906,7 @@ type SetUssAvailabilityRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const SetUssAvailabilityOperationID = "SetUssAvailability"
+const SetUssAvailabilityOperationID = "scdv1.SetUssAvailability"
 
 func (request *SetUssAvailabilityRequest) OperationID() string { return SetUssAvailabilityOperationID }
 
@@ -918,10 +918,10 @@ type SetUssAvailabilityResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// This response not part of the original F3548 standard API allows to indicate that:
 	// * The provided `version` does not match the current version of the USS availability status.

@@ -51,7 +51,7 @@ func init() {
 	)
 }
 
-func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) ([]*scdmodels.OperationalIntent, error) {
+func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, query string, args ...any) ([]*scdmodels.OperationalIntent, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error in query: %s", query)
@@ -68,6 +68,7 @@ func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, 
 	for rows.Next() {
 		var (
 			o         = &scdmodels.OperationalIntent{}
+			volume    = new(dssmodels.CellsVolume4D)
 			updatedAt time.Time
 		)
 		err := rows.Scan(
@@ -75,10 +76,10 @@ func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, 
 			&o.Manager,
 			&o.Version,
 			&o.USSBaseURL,
-			&o.AltitudeLower,
-			&o.AltitudeUpper,
-			&o.StartTime,
-			&o.EndTime,
+			&volume.AltitudeLo,
+			&volume.AltitudeHi,
+			&volume.StartTime,
+			&volume.EndTime,
 			&o.SubscriptionID,
 			&updatedAt,
 			&o.State,
@@ -90,6 +91,7 @@ func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, 
 		if err != nil {
 			return nil, stacktrace.Propagate(err, "Error scanning Operation row")
 		}
+		o.CellsVolume4D = volume
 
 		// If the managing USS has requested a specific OVN on this operational intent, it will be persisted in DB.
 		// If not, a default DSS-generated OVN based on the last update time is used.
@@ -119,7 +121,7 @@ func (s *repo) fetchOperationalIntents(ctx context.Context, q dsssql.Queryable, 
 	return payload, nil
 }
 
-func (s *repo) fetchOperationalIntent(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) (*scdmodels.OperationalIntent, error) {
+func (s *repo) fetchOperationalIntent(ctx context.Context, q dsssql.Queryable, query string, args ...any) (*scdmodels.OperationalIntent, error) {
 	operations, err := s.fetchOperationalIntents(ctx, q, query, args...)
 	if err != nil {
 		return nil, err
@@ -252,8 +254,8 @@ func (s *repo) UpsertOperationalIntent(ctx context.Context, operation *scdmodels
 		operation.Manager,
 		operation.Version,
 		operation.USSBaseURL,
-		operation.AltitudeLower,
-		operation.AltitudeUpper,
+		operation.AltitudeLo,
+		operation.AltitudeHi,
 		operation.StartTime,
 		operation.EndTime,
 		subid,
@@ -269,7 +271,7 @@ func (s *repo) UpsertOperationalIntent(ctx context.Context, operation *scdmodels
 	return operation, nil
 }
 
-func (s *repo) searchOperationalIntents(ctx context.Context, q dsssql.Queryable, v4d *dssmodels.Volume4D) ([]*scdmodels.OperationalIntent, error) {
+func (s *repo) searchOperationalIntents(ctx context.Context, q dsssql.Queryable, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.OperationalIntent, error) {
 	var (
 		operationsIntersectingVolumeQuery = fmt.Sprintf(`
 			SELECT
@@ -291,24 +293,17 @@ func (s *repo) searchOperationalIntents(ctx context.Context, q dsssql.Queryable,
 			LIMIT $6`, operationFieldsWithPrefix)
 	)
 
-	if v4d.SpatialVolume == nil || v4d.SpatialVolume.Footprint == nil {
-		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing geospatial footprint for query")
-	}
-	cells, err := v4d.SpatialVolume.Footprint.CalculateCovering()
-	if err != nil {
-		return nil, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to calculate footprint covering")
-	}
-	if len(cells) == 0 {
+	if len(cellsVolume.Cells) == 0 {
 		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing cell IDs for query")
 	}
 
 	result, err := s.fetchOperationalIntents(
 		ctx, q, operationsIntersectingVolumeQuery,
-		dsssql.CellUnionToCellIds(cells),
-		v4d.SpatialVolume.AltitudeLo,
-		v4d.SpatialVolume.AltitudeHi,
-		v4d.StartTime,
-		v4d.EndTime,
+		dsssql.CellUnionToCellIds(cellsVolume.Cells),
+		cellsVolume.AltitudeLo,
+		cellsVolume.AltitudeHi,
+		cellsVolume.StartTime,
+		cellsVolume.EndTime,
 		dssmodels.MaxResultLimit,
 	)
 	if err != nil {
@@ -319,8 +314,8 @@ func (s *repo) searchOperationalIntents(ctx context.Context, q dsssql.Queryable,
 }
 
 // SearchOperations implements repos.Operation.SearchOperations.
-func (s *repo) SearchOperationalIntents(ctx context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.OperationalIntent, error) {
-	return s.searchOperationalIntents(ctx, s.q, v4d)
+func (s *repo) SearchOperationalIntents(ctx context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.OperationalIntent, error) {
+	return s.searchOperationalIntents(ctx, s.q, cellsVolume)
 }
 
 // GetDependentOperations implements repos.Operation.GetDependentOperations.
@@ -355,32 +350,51 @@ func (s *repo) GetDependentOperationalIntents(ctx context.Context, subscriptionI
 	return dependentOps, nil
 }
 
-// ListExpiredOperationalIntents lists all operational intents older than the threshold.
+// ListExpiredOperationalIntents lists the IDs of all operational intents older than the threshold.
 // Their age is determined by their end time, or by their last update time if they do not have an end time.
-func (s *repo) ListExpiredOperationalIntents(ctx context.Context, threshold time.Time) ([]*scdmodels.OperationalIntent, error) {
-	expiredOpIntentsQuery := fmt.Sprintf(`
+func (s *repo) ListExpiredOperationalIntents(ctx context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	expiredOpIntentsQuery := `
         SELECT
-            %s, scd_uss_availability.availability
+            id
         FROM
             scd_operations
-        LEFT JOIN scd_uss_availability
-            ON scd_operations.owner = scd_uss_availability.id
         WHERE
-            scd_operations.ends_at IS NOT NULL AND scd_operations.ends_at <= $1
+            ends_at IS NOT NULL AND ends_at <= $1
             OR
-            scd_operations.ends_at IS NULL AND scd_operations.updated_at <= $1 -- use last update time as reference if there is no end time
-        LIMIT $2`, operationFieldsWithPrefix)
+            ends_at IS NULL AND updated_at <= $1 -- use last update time as reference if there is no end time`
 
-	result, err := s.fetchOperationalIntents(
-		ctx, s.q, expiredOpIntentsQuery,
-		threshold,
-		dssmodels.MaxResultLimit,
-	)
+	ids, err := dsssql.FetchIDs(ctx, s.q, expiredOpIntentsQuery, threshold)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error fetching Operations")
 	}
 
-	return result, nil
+	return ids, nil
+}
+
+// DeleteExpiredOperationalIntents deletes up to `limit` expired operational intents and returns the IDs of the deleted operational intents. A limit of 0 means unlimited.
+// Age is determined by their end time, or by their update time if they do not have an end time.
+func (s *repo) DeleteExpiredOperationalIntents(ctx context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	expiredQuery, args := dsssql.AppendLimitClause(`
+			SELECT id
+			FROM scd_operations
+			WHERE
+				(ends_at IS NOT NULL AND ends_at <= $1)
+				OR
+				(ends_at IS NULL AND updated_at <= $1)`, []any{threshold}, limit)
+
+	deleteExpiredQuery := fmt.Sprintf(`
+		WITH expired AS (%s
+		)
+		DELETE FROM scd_operations
+		WHERE id IN (SELECT id FROM expired)
+		RETURNING id`, expiredQuery)
+
+	ids, err := dsssql.FetchIDs(ctx, s.q, deleteExpiredQuery, args...)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "Error deleting expired Operations")
+	}
+
+	return ids, nil
 }
 
 func (s *repo) CountOperationalIntents(ctx context.Context) (int64, error) {

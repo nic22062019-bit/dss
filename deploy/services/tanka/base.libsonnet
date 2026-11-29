@@ -174,16 +174,6 @@ local volumes = import 'volumes.libsonnet';
         matchLabels: sset.spec.template.metadata.labels,
       },
 
-      volumeClaimTemplates_:: {},
-      volumeClaimTemplates: [
-        // StatefulSet is overly fussy about "changes" (even when
-        // they're no-ops).
-        // In particular annotations={} is apparently a "change",
-        // since the comparison is ignorant of defaults.
-        std.prune($.PersistentVolumeClaim($.hyphenate(kv[0])) + { apiVersion:: null, kind:: null } + kv[1])
-        for kv in util.objectItems(self.volumeClaimTemplates_)
-      ],
-
       replicas: std.length(if metadata.datastore == 'cockroachdb' then metadata.cockroach.nodeIPs else metadata.yugabyte.masterNodeIPs),
       assert self.replicas >= 1,
     },
@@ -272,6 +262,7 @@ local volumes = import 'volumes.libsonnet';
       annotations+: {
           'service.beta.kubernetes.io/aws-load-balancer-ssl-ports': '443',
           'service.beta.kubernetes.io/aws-load-balancer-ssl-cert': certARN,
+          'service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy': 'ELBSecurityPolicy-TLS13-1-2-Res-2021-06',
       },
     },
   },
@@ -290,7 +281,7 @@ local volumes = import 'volumes.libsonnet';
 
   WaitForDatastore(metadata): {
     name: "wait-for-datastore",
-    image: "alpine:3.17.3",
+    image: "alpine:3.24.4",
     command: [
       'sh',
       '-c',

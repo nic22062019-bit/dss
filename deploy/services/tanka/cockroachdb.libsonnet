@@ -54,8 +54,9 @@ local volumes = import 'volumes.libsonnet';
                 name: 'COCKROACH_CHANNEL',
                 value: 'kubernetes-multiregion',
               },
-            ],
-            livenessProbe: {
+            ] + util.makeEnv(metadata.cockroach.env),
+            resources: util.resources(metadata.cockroach),
+            [if metadata.cockroach.enableLivenessProbe then 'livenessProbe']: {
               httpGet: {
                 path: '/health',
                 port: 'http',
@@ -64,7 +65,7 @@ local volumes = import 'volumes.libsonnet';
               initialDelaySeconds: 30,
               periodSeconds: 5,
             },
-            readinessProbe: {
+            [if metadata.cockroach.enableReadinessProbe then 'readinessProbe']: {
               httpGet: {
                 path: '/health?ready=1',
                 port: 'http',
@@ -87,11 +88,11 @@ local volumes = import 'volumes.libsonnet';
               join: std.join(',', ['cockroachdb-0.cockroachdb'] +
                 if metadata.single_cluster then [] else metadata.cockroach.JoinExisting),
               logtostderr: true,
-              locality: 'zone=' + metadata.locality,
-              'locality-advertise-addr': 'zone=' + metadata.locality + '@$(hostname -f)',
+              locality: metadata.locality,
+              'locality-advertise-addr': metadata.locality + '@$(hostname -f)',
               'http-addr': '0.0.0.0',
-              cache: '25%',
-              'max-sql-memory': '25%',
+              cache: metadata.cockroach.cache,
+              'max-sql-memory': metadata.cockroach.maxSqlMemory,
             } + if metadata.cockroach.clusterName != "" then {
                 'cluster-name': metadata.cockroach.clusterName,
             } else {},

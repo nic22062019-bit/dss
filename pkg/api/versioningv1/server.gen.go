@@ -1,9 +1,12 @@
 // This file is auto-generated; do not change as any changes will be overwritten
-package versioning
+package versioningv1
 
 import (
 	"context"
 	"github.com/interuss/dss/pkg/api"
+	dsserr "github.com/interuss/dss/pkg/errors"
+	"github.com/interuss/stacktrace"
+	"go.opentelemetry.io/otel"
 	"net/http"
 	"regexp"
 )
@@ -14,31 +17,37 @@ type APIRouter struct {
 	Authorizer     api.Authorizer
 }
 
-// *versioning.APIRouter (type defined above) implements the api.PartialRouter interface
-func (s *APIRouter) Handle(w http.ResponseWriter, r *http.Request) bool {
+var tracer = otel.Tracer("versioningv1.api")
+
+// *versioningv1.APIRouter (type defined above) implements the api.PartialRouter interface
+func (s *APIRouter) MatchRoute(r *http.Request) (bool, *api.Route) {
 	for _, route := range s.Routes {
 		if route.Method == r.Method && route.Pattern.MatchString(r.URL.Path) {
-			route.Handler(route.Pattern, w, r)
-			return true
+			return true, route
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *APIRouter) GetVersion(exp *regexp.Regexp, w http.ResponseWriter, r *http.Request) {
 	var req GetVersionRequest
-
-	// Authorize request
-	req.Auth = s.Authorizer.Authorize(w, r, GetVersionSecurity)
+	var response GetVersionResponseSet
 
 	// Parse path parameters
 	pathMatch := exp.FindStringSubmatch(r.URL.Path)
 	req.SystemIdentity = SystemBoundaryIdentifier(pathMatch[1])
 
-	// Call implementation
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	response := s.Implementation.GetVersion(ctx, &req)
+	// Authorize request
+	req.Auth = s.Authorizer.Authorize(w, r, GetVersionSecurity)
+	// Verify authorization
+	if req.Auth.Error != nil {
+		setAuthError(r.Context(), stacktrace.Propagate(req.Auth.Error, "Auth failed"), &response.Response401, &response.Response403, &response.Response500)
+	} else {
+		// Call implementation
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		response = s.Implementation.GetVersion(ctx, &req)
+	}
 
 	// Write response to client
 	if response.Response200 != nil {
@@ -64,11 +73,25 @@ func (s *APIRouter) GetVersion(exp *regexp.Regexp, w http.ResponseWriter, r *htt
 	api.WriteJSON(w, 500, api.InternalServerErrorBody{ErrorMessage: "Handler implementation did not set a response"})
 }
 
-func MakeAPIRouter(impl Implementation, auth api.Authorizer) APIRouter {
+func setAuthError(ctx context.Context, authErr error, resp401 **api.ClientErrorBody, resp403 **api.ClientErrorBody, resp500 **api.InternalServerErrorBody) {
+	switch stacktrace.GetCode(authErr) {
+	case dsserr.Unauthenticated:
+		*resp401 = &api.ClientErrorBody{Message: dsserr.Handle(ctx, stacktrace.Propagate(authErr, "Authentication failed"))}
+	case dsserr.PermissionDenied:
+		*resp403 = &api.ClientErrorBody{Message: dsserr.Handle(ctx, stacktrace.Propagate(authErr, "Authorization failed"))}
+	default:
+		if authErr == nil {
+			authErr = stacktrace.NewError("Unknown error")
+		}
+		*resp500 = &api.InternalServerErrorBody{ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(authErr, "Could not perform authorization"))}
+	}
+}
+
+func MakeAPIRouter(impl Implementation, auth api.Authorizer) *APIRouter {
 	router := APIRouter{Implementation: impl, Authorizer: auth, Routes: make([]*api.Route, 1)}
 
 	pattern := regexp.MustCompile("^/versions/(?P<system_identity>[^/]*)$")
-	router.Routes[0] = &api.Route{Method: http.MethodGet, Pattern: pattern, Handler: router.GetVersion}
+	router.Routes[0] = &api.Route{Method: http.MethodGet, Pattern: pattern, Handler: router.GetVersion, Name: "versioningv1.GetVersion", Path: "/versions/{system_identity}", Tracer: tracer}
 
-	return router
+	return &router
 }

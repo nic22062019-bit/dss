@@ -2,10 +2,15 @@ package consensus
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path"
+	"path/filepath"
+	"strconv"
 
 	"github.com/interuss/dss/pkg/logging"
 	"github.com/interuss/stacktrace"
@@ -18,40 +23,45 @@ import (
 	"go.uber.org/zap"
 )
 
-// snapshotProvider is a function that returns the snapshot data to be included in the Raft snapshot.
-// We use a snapshotProvider from each component (scd, rid and aux).
-type snapshotProvider func() ([]byte, error)
-
 // storage persists the Raft log and snapshots and manages the raft in-memory storage.
 type storage struct {
-	logger *zap.Logger
+	logger      *zap.Logger
+	walPath     string
+	snapPath    string
+	archivePath string
 
 	*raft.MemoryStorage
 
 	wal *wal.WAL
 
-	snapper  *snap.Snapshotter
-	snapshot snapshotProvider
+	snapper *snap.Snapshotter
 
 	snapshotCatchUpEntries uint64
 }
 
+// identity identifies the node in its Raft group. It is generated and persisted in the metadata of the WAL on the first
+// start, so that the node keeps it across restarts.
+type identity struct {
+	NodeID uint64 `json:"node_id"`
+}
+
 // newStorage initializes the storage by loading the latest snapshot and wal entries from the disk
-// and applies them to the Raft memory storage.
-// It returns the initialized storage, a boolean indicating whether the storage was pre-existent or an error.
-func newStorage(ctx context.Context, logger *zap.Logger, dataDir string, nodeID uint64, provider snapshotProvider, snapshotCatchUpEntries uint64) (*storage, bool, error) {
+// and applies them to the Raft memory storage. On the first start, the WAL is created with a newly generated node ID.
+// It returns the initialized storage, the ID of the node, a boolean indicating whether the storage holds Raft state or
+// an error.
+func newStorage(ctx context.Context, logger *zap.Logger, dataDir string, snapshotCatchUpEntries uint64) (*storage, uint64, bool, error) {
 	logger = logging.WithValuesFromContext(ctx, logger)
 
 	// load the latest snapshot
-	snapshotPath := path.Join(dataDir, fmt.Sprintf("snapshot_%d", nodeID))
+	snapshotPath := path.Join(dataDir, "snap")
 	if !fileutil.Exist(snapshotPath) {
 		err := os.MkdirAll(snapshotPath, 0o750)
 		if err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to create directory for snapshot storage at: %s", snapshotPath)
+			return nil, 0, false, stacktrace.Propagate(err, "failed to create directory for snapshot storage at: %s", snapshotPath)
 		}
 	}
 
-	walPath := path.Join(dataDir, fmt.Sprintf("wal_%d", nodeID))
+	walPath := path.Join(dataDir, "wal")
 
 	snapper := snap.New(logger, snapshotPath)
 
@@ -60,74 +70,123 @@ func newStorage(ctx context.Context, logger *zap.Logger, dataDir string, nodeID 
 		err      error
 		snapshot *raftpb.Snapshot
 	)
-	ok := wal.Exist(walPath)
-	if !ok {
-		if err = os.MkdirAll(walPath, 0o750); err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to create directory for wal storage at: %s", walPath)
-		}
-		w, err = wal.Create(logger, walPath, nil)
+	if !wal.Exist(walPath) {
+		nodeID, err := generateNodeID()
 		if err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to create wal at: %s", walPath)
+			return nil, 0, false, stacktrace.Propagate(err, "failed to generate node ID")
+		}
+		metadata, err := json.Marshal(identity{NodeID: nodeID})
+		if err != nil {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to marshal node identity")
+		}
+
+		if err = os.MkdirAll(walPath, 0o750); err != nil {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to create directory for wal storage at: %s", walPath)
+		}
+		w, err = wal.Create(logger, walPath, metadata)
+		if err != nil {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to create wal at: %s", walPath)
 		}
 		if err = w.Close(); err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to close wal at: %s", walPath)
+			return nil, 0, false, stacktrace.Propagate(err, "failed to close wal at: %s", walPath)
 		}
+		logger.Info("generated new node ID", zap.Uint64("nodeID", nodeID))
 		snapshot = &raftpb.Snapshot{}
 	} else {
 		snapshot, err = loadSnapshot(logger, walPath, snapper)
 		if err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to load snapshot")
+			return nil, 0, false, stacktrace.Propagate(err, "failed to load snapshot")
 		}
 	}
 
 	// open the wal at the given snapshot and get all subsequent entries
-	w, err = wal.Open(logger, walPath, walpb.Snapshot{
-		Index:     snapshot.Metadata.Index,
-		Term:      snapshot.Metadata.Term,
-		ConfState: &snapshot.Metadata.ConfState,
-	})
-	if err != nil {
-		return nil, false, stacktrace.Propagate(err, "failed to open wal with index %d, term %d and confstate %v at: %s", snapshot.Metadata.Index, snapshot.Metadata.Term, snapshot.Metadata.ConfState, walPath)
+	var (
+		metadata []byte
+		state    *raftpb.HardState
+		entries  []*raftpb.Entry
+		repaired bool
+	)
+	for {
+		w, err = wal.Open(logger, walPath, &walpb.Snapshot{
+			Index:     new(snapshot.GetMetadata().GetIndex()),
+			Term:      new(snapshot.GetMetadata().GetTerm()),
+			ConfState: snapshot.GetMetadata().GetConfState(),
+		})
+		if err != nil {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to open wal with index %d, term %d and confstate %v at: %s", snapshot.GetMetadata().GetIndex(), snapshot.GetMetadata().GetTerm(), snapshot.GetMetadata().GetConfState(), walPath)
+		}
+
+		metadata, state, entries, err = w.ReadAll()
+		if err == nil {
+			break
+		}
+		if closeErr := w.Close(); closeErr != nil {
+			return nil, 0, false, stacktrace.Propagate(closeErr, "failed to close wal at: %s", walPath)
+		}
+		if repaired || !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to read wal state and entries")
+		}
+		if !wal.Repair(logger, walPath) {
+			return nil, 0, false, stacktrace.Propagate(err, "failed to repair wal at: %s", walPath)
+		}
+		logger.Warn("repaired wal by truncating its torn last record", zap.String("path", walPath), zap.Error(err))
+		repaired = true
 	}
 
-	_, state, entries, err := w.ReadAll()
-	if err != nil {
-		return nil, false, stacktrace.Propagate(err, "failed to read wal state and entries")
+	var id identity
+	if err := json.Unmarshal(metadata, &id); err != nil {
+		return nil, 0, false, stacktrace.Propagate(err, "failed to read the node identity from the wal at %s", walPath)
 	}
 
 	// initialize the raft memory storage with the loaded snapshot and wal entries
 	raftMemoryStorage := raft.NewMemoryStorage()
-	if !raft.IsEmptySnap(*snapshot) {
-		err = raftMemoryStorage.ApplySnapshot(*snapshot)
+	if !raft.IsEmptySnap(snapshot) {
+		err = raftMemoryStorage.ApplySnapshot(snapshot)
 		if err != nil {
-			return nil, false, stacktrace.Propagate(err, "failed to apply snapshot to raft memory storage")
+			return nil, 0, false, stacktrace.Propagate(err, "failed to apply snapshot to raft memory storage")
 		}
 	}
 
 	err = raftMemoryStorage.SetHardState(state)
 	if err != nil {
-		return nil, false, stacktrace.Propagate(err, "failed to set hard state to raft memory storage")
+		return nil, 0, false, stacktrace.Propagate(err, "failed to set hard state to raft memory storage")
 	}
 
 	err = raftMemoryStorage.Append(entries)
 	if err != nil {
-		return nil, false, stacktrace.Propagate(err, "failed to append entries to raft memory storage")
+		return nil, 0, false, stacktrace.Propagate(err, "failed to append entries to raft memory storage")
 	}
 
 	logger.Info("Loaded previous hardstate and entries to Raft memory storage", zap.Any("hard-state", state), zap.Int("entries-number", len(entries)))
 
 	return &storage{
-		logger: logger,
+		logger:      logger,
+		walPath:     walPath,
+		snapPath:    snapshotPath,
+		archivePath: path.Join(dataDir, "archive"),
 
 		MemoryStorage: raftMemoryStorage,
 
 		wal: w,
 
-		snapper:  snapper,
-		snapshot: provider,
+		snapper: snapper,
 
 		snapshotCatchUpEntries: snapshotCatchUpEntries,
-	}, ok, nil
+		// If existing entries, hard state or snapshot were loaded, the storage holds Raft state.
+	}, id.NodeID, !raft.IsEmptySnap(snapshot) || !raft.IsEmptyHardState(state) || len(entries) > 0, nil
+}
+
+// generateNodeID returns a random, non-zero node ID.
+func generateNodeID() (uint64, error) {
+	var b [8]byte
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			return 0, stacktrace.Propagate(err, "failed to read random bytes")
+		}
+		if id := binary.BigEndian.Uint64(b[:]); id != raft.None {
+			return id, nil
+		}
+	}
 }
 
 func loadSnapshot(logger *zap.Logger, walPath string, snapshotter *snap.Snapshotter) (*raftpb.Snapshot, error) {
@@ -145,21 +204,44 @@ func loadSnapshot(logger *zap.Logger, walPath string, snapshotter *snap.Snapshot
 		return nil, stacktrace.Propagate(err, "failed to load newest available snapshot")
 	}
 
-	logger.Info("Loaded snapshot", zap.Uint64("index", snapshot.Metadata.Index), zap.Uint64("term", snapshot.Metadata.Term))
+	logger.Info("Loaded snapshot", zap.Uint64("index", snapshot.GetMetadata().GetIndex()), zap.Uint64("term", snapshot.GetMetadata().GetTerm()))
 	return snapshot, nil
 }
 
+// archive moves the WAL and snapshot files to archive/<node ID>, which the raft lib doesn't read, so that the node starts
+// as a waiting node with a new ID next time.
+func (s *storage) archive(nodeID uint64) error {
+	dest := path.Join(s.archivePath, strconv.FormatUint(nodeID, 10))
+	for _, dir := range []struct{ path, pattern string }{{s.walPath, "*.wal"}, {s.snapPath, "*.snap"}} {
+		files, err := filepath.Glob(path.Join(dir.path, dir.pattern))
+		if err != nil {
+			return stacktrace.Propagate(err, "failed to list %s", dir.pattern)
+		}
+		target := path.Join(dest, path.Base(dir.path))
+		if err := os.MkdirAll(target, 0o750); err != nil {
+			return stacktrace.Propagate(err, "failed to create %s", target)
+		}
+		for _, f := range files {
+			if err := os.Rename(f, path.Join(target, path.Base(f))); err != nil {
+				return stacktrace.Propagate(err, "failed to move %s to %s", f, target)
+			}
+		}
+	}
+	s.logger.Info("archived the WAL and the snapshots", zap.String("path", dest))
+	return nil
+}
+
 // save saves the given snapshot to the snapshotter and the wal.
-func (s *storage) save(snapshot raftpb.Snapshot) error {
+func (s *storage) save(snapshot *raftpb.Snapshot) error {
 	err := s.snapper.SaveSnap(snapshot)
 	if err != nil {
 		return stacktrace.Propagate(err, "failed to save snapshot")
 	}
 
-	err = s.wal.SaveSnapshot(walpb.Snapshot{
-		Index:     snapshot.Metadata.Index,
-		Term:      snapshot.Metadata.Term,
-		ConfState: &snapshot.Metadata.ConfState,
+	err = s.wal.SaveSnapshot(&walpb.Snapshot{
+		Index:     new(snapshot.GetMetadata().GetIndex()),
+		Term:      new(snapshot.GetMetadata().GetTerm()),
+		ConfState: snapshot.GetMetadata().GetConfState(),
 	})
 	if err != nil {
 		return stacktrace.Propagate(err, "failed to save snapshot to wal")
@@ -174,16 +256,12 @@ func (s *storage) save(snapshot raftpb.Snapshot) error {
 	// by a background cleanup goroutine which we do not have yet.
 	//
 	// TODO: add a separate goroutine to cleanup old files
-	return s.wal.ReleaseLockTo(snapshot.Metadata.Index)
+	return s.wal.ReleaseLockTo(snapshot.GetMetadata().GetIndex())
 }
 
-func (s *storage) triggerSnapshot(appliedIndex uint64, confState *raftpb.ConfState) error {
+// triggerSnapshot creates a snapshot holding data at appliedIndex, persists it and compacts the log.
+func (s *storage) triggerSnapshot(appliedIndex uint64, confState *raftpb.ConfState, data []byte) error {
 	s.logger.Info("triggering snapshot", zap.Uint64("appliedIndex", appliedIndex))
-	data, err := s.snapshot()
-	if err != nil {
-		return stacktrace.Propagate(err, "failed to get snapshot data")
-	}
-
 	snap, err := s.CreateSnapshot(appliedIndex, confState, data)
 	if err != nil {
 		return stacktrace.Propagate(err, "failed to create snapshot from raft memory storage")
@@ -216,7 +294,7 @@ func (s *storage) compactLog(compactIndex uint64) error {
 	return nil
 }
 
-func (s *storage) handleReceivedState(snapshot raftpb.Snapshot, hardState raftpb.HardState, entries []raftpb.Entry) error {
+func (s *storage) handleReceivedState(snapshot *raftpb.Snapshot, hardState *raftpb.HardState, entries []*raftpb.Entry) error {
 	if !raft.IsEmptySnap(snapshot) {
 		err := s.save(snapshot)
 		if err != nil {

@@ -19,6 +19,7 @@ import (
 type repo struct {
 	state      state
 	checkpoint state
+	eviction   *memstore.Eviction
 }
 
 // state is the serializable in-memory state.
@@ -27,9 +28,15 @@ type state struct {
 	ISAs map[dssmodels.ID]*isaRecord
 	// Subscriptions holds the stored subscriptions keyed by ID.
 	Subscriptions map[dssmodels.ID]*subscriptionRecord
+	// EvictionConfig holds the eviction settings, nil until they are first set.
+	EvictionConfig *dssmodels.EvictionConfig
+	// LastEviction is the proposal timestamp of the last successful cleanup job, zero if none ran.
+	LastEviction time.Time
+	// EvictionDisabled holds whether the scheduled cleanup jobs are disabled.
+	EvictionDisabled bool
 }
 
-// isaRecord is the gob-serializable representation of an ISA. It intentionally
+// isaRecord is the in-memory representation of an ISA. It intentionally
 // stores only primitive fields: the model's Version is never persisted, it is
 // derived from UpdatedAt on read.
 type isaRecord struct {
@@ -37,23 +44,23 @@ type isaRecord struct {
 	URL        string
 	Owner      dssmodels.Owner
 	Cells      s2.CellUnion
-	StartTime  *time.Time
-	EndTime    *time.Time
+	StartTime  time.Time
+	EndTime    time.Time
 	AltitudeHi *float32
 	AltitudeLo *float32
 	Writer     string
 	UpdatedAt  time.Time
 }
 
-// subscriptionRecord is the gob-serializable representation of a Subscription.
+// subscriptionRecord is the in-memory representation of a Subscription.
 type subscriptionRecord struct {
 	ID                dssmodels.ID
 	URL               string
 	NotificationIndex int
 	Owner             dssmodels.Owner
 	Cells             s2.CellUnion
-	StartTime         *time.Time
-	EndTime           *time.Time
+	StartTime         time.Time
+	EndTime           time.Time
 	AltitudeHi        *float32
 	AltitudeLo        *float32
 	Writer            string
@@ -62,6 +69,7 @@ type subscriptionRecord struct {
 
 func newRepo() *repo {
 	r := &repo{}
+	r.eviction = newEviction(r)
 	r.resetState()
 	return r
 }
@@ -92,7 +100,13 @@ func validateWriteData(cells s2.CellUnion, start, end *time.Time) error {
 			return stacktrace.Propagate(err, "Error validating cell")
 		}
 	}
-	if start != nil && end != nil && !start.Before(*end) {
+	if start == nil {
+		return stacktrace.NewError("Start time must be provided")
+	}
+	if end == nil {
+		return stacktrace.NewError("End time must be provided")
+	}
+	if !start.Before(*end) {
 		return stacktrace.NewError("Start time must be strictly before end time")
 	}
 	return nil
@@ -139,45 +153,43 @@ func findForWrite[R versionedRecord](store map[dssmodels.ID]R, id dssmodels.ID, 
 	return rec, true
 }
 
-type expiringRecord[M any] interface {
-	endTime() *time.Time
-	writerName() string
-	toModel() *M
+type expiringRecord interface {
+	endTime() time.Time
 }
 
-func (rec *isaRecord) endTime() *time.Time { return rec.EndTime } //nolint:unused
+func (rec *isaRecord) endTime() time.Time { return rec.EndTime }
 
-func (rec *isaRecord) writerName() string { return rec.Writer } //nolint:unused
+func (rec *subscriptionRecord) endTime() time.Time { return rec.EndTime }
 
-func (rec *subscriptionRecord) endTime() *time.Time { return rec.EndTime } //nolint:unused
-
-func (rec *subscriptionRecord) writerName() string { return rec.Writer } //nolint:unused
-
-// listExpired returns the records whose end time is at or before threshold and
-// whose writer matches. A limit of 0 means unlimited.
-func listExpired[M any, R expiringRecord[M]](store map[dssmodels.ID]R, writer string, threshold time.Time, limit int) []*M {
-	var out []*M
-	for _, rec := range store {
-		if t := rec.endTime(); t == nil || t.After(threshold) { // TODO: Don't allow endtime to be null, see #1492
-			continue
-		}
-		if rec.writerName() != writer {
-			continue
-		}
-		out = append(out, rec.toModel())
-
-		if limit > 0 && len(out) > limit { // This mimics sqlstore behaviour, but it's not very good.
-			break
+// listExpired returns the sorted IDs of the records whose end time is at or before threshold.
+func listExpired[R expiringRecord](store map[dssmodels.ID]R, threshold time.Time) []dssmodels.ID {
+	var out []dssmodels.ID
+	for id, rec := range store {
+		if !rec.endTime().After(threshold) {
+			out = append(out, id)
 		}
 	}
+	slices.Sort(out)
 	return out
+}
+
+// deleteExpired deletes up to limit records whose end time is at or before threshold and returns their IDs.
+// The limit applies to the IDs sorted by listExpired to ensure deterministic behavior.
+// A limit of 0 means unlimited.
+func deleteExpired[R expiringRecord](store map[dssmodels.ID]R, threshold time.Time, limit int) []dssmodels.ID {
+	ids := listExpired(store, threshold)
+	if limit > 0 && len(ids) > limit {
+		ids = ids[:limit]
+	}
+	for _, id := range ids {
+		delete(store, id)
+	}
+	return ids
 }
 
 func (rec *isaRecord) clone() *isaRecord {
 	cp := *rec
 	cp.Cells = slices.Clone(rec.Cells)
-	cp.StartTime = utils.ClonePtr(rec.StartTime)
-	cp.EndTime = utils.ClonePtr(rec.EndTime)
 	cp.AltitudeHi = utils.ClonePtr(rec.AltitudeHi)
 	cp.AltitudeLo = utils.ClonePtr(rec.AltitudeLo)
 	return &cp
@@ -186,8 +198,6 @@ func (rec *isaRecord) clone() *isaRecord {
 func (rec *subscriptionRecord) clone() *subscriptionRecord {
 	cp := *rec
 	cp.Cells = slices.Clone(rec.Cells)
-	cp.StartTime = utils.ClonePtr(rec.StartTime)
-	cp.EndTime = utils.ClonePtr(rec.EndTime)
 	cp.AltitudeHi = utils.ClonePtr(rec.AltitudeHi)
 	cp.AltitudeLo = utils.ClonePtr(rec.AltitudeLo)
 	return &cp
@@ -204,7 +214,7 @@ func (s state) clone() state {
 	for id, rec := range s.Subscriptions {
 		subs[id] = rec.clone()
 	}
-	return state{ISAs: isas, Subscriptions: subs}
+	return state{ISAs: isas, Subscriptions: subs, EvictionConfig: s.EvictionConfig, LastEviction: s.LastEviction, EvictionDisabled: s.EvictionDisabled}
 }
 
 // Checkpoint ask the repo to store a quick, internal checkpoint with its current state.

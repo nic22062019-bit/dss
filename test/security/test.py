@@ -3,19 +3,23 @@
 # Extract URLs directly from the code to be avoid the need of updated API and
 # to ensure we get all patterns from the code.
 # Assume all endpoint need authentification, but some can be whitelisted there.
+# The admin API is served on a Unix socket only, so its endpoints are checked to not be served publicly.
 # Expect that `start-locally` have been ran
 
-import sys
+import base64
+import glob
+import hashlib
+import hmac
+import http.client
+import json
 import logging
 import re
-import glob
-import json
+import sys
 from urllib import request
-import http.client
-import base64
-import hmac
-import hashlib
+
 import jwt
+
+ADMIN_API_DIR = "pkg/api/adminv1/"
 
 ENDPOINT_WITHOUT_AUTHS = [
     "/aux/v1/configuration/accepted_ca_certs",
@@ -34,6 +38,7 @@ ALL_SCOPES = [
     "interuss.pool_status.read",
     "interuss.pool_status.heartbeat.write",
     "utm.availability_arbitration",
+    "interuss.versioning.read_system_versions",
 ]
 
 
@@ -46,13 +51,15 @@ logging.basicConfig(
 logger = logging.getLogger("security")
 
 
-def build_urls():
+def build_urls(is_admin):
 
     pattern = re.compile(r'Method:\s*http\.Method(\w+).*?Path:\s*"([^"]+)"')
 
     urls = set()
 
     for filepath in glob.glob("pkg/api/**/*.go", recursive=True):
+        if filepath.startswith(ADMIN_API_DIR) != is_admin:
+            continue
         with open(filepath) as f:
             for match in pattern.finditer(f.read()):
                 method = match.group(1).upper()
@@ -115,6 +122,22 @@ def get_valid_token_without(field):
 
 def fill_path(path):
     return re.sub(r"\{[^}]+\}", "test", path)
+
+
+def test_admin_not_served(method, path):
+
+    logger.debug("❓ Testing that the endpoint is not served publicly...")
+
+    conn = http.client.HTTPConnection("localhost:8082")
+    conn.request(method, fill_path(path))
+    resp = conn.getresponse()
+    if resp.status != 404:
+        logger.error(
+            f"❌ Unexpected response {resp.status} instead of 404 for an admin endpoint, which must only be served on the admin socket."
+        )
+        sys.exit(1)
+    else:
+        logger.info("✅ Admin endpoint is not served publicly.")
 
 
 def test_no_authentification(method, path):
@@ -397,9 +420,11 @@ def test_valid_token(method, path):
         logger.info(f"✅ Valid token generated a {resp.status}.")
 
 
-urls = build_urls()
+for method, path in sorted(build_urls(is_admin=True)):
+    logger.info(f"📋 Testing {method} {path}...")
+    test_admin_not_served(method, path)
 
-for method, path in sorted(urls):
+for method, path in sorted(build_urls(is_admin=False)):
     logger.info(f"📋 Testing {method} {path}...")
 
     if path in ENDPOINT_WITHOUT_AUTHS:

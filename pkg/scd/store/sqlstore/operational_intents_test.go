@@ -37,39 +37,45 @@ var (
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start1,
-		EndTime:        &end1,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub1ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime:  &start1,
+			EndTime:    &end1,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+			Cells:      cells,
+		},
 	}
 	oi2 = &scdmodels.OperationalIntent{
 		ID:             oi2ID,
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start2,
-		EndTime:        &end2,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub2ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime:  &start2,
+			EndTime:    &end2,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+			Cells:      cells,
+		},
 	}
 	oi3 = &scdmodels.OperationalIntent{
 		ID:             oi3ID,
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start3,
-		EndTime:        &end3,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub3ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime:  &start3,
+			EndTime:    &end3,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+			Cells:      cells,
+		},
 	}
 )
 
@@ -130,12 +136,7 @@ func TestListExpiredOperationalIntents(t *testing.T) {
 			threshold := testCase.timeRef.Add(-testCase.ttl)
 			expired, err := r.ListExpiredOperationalIntents(ctx, threshold)
 			require.NoError(t, err)
-
-			expiredIDs := make([]models.ID, 0, len(expired))
-			for _, expiredOi := range expired {
-				expiredIDs = append(expiredIDs, expiredOi.ID)
-			}
-			require.ElementsMatch(t, expiredIDs, testCase.expired)
+			require.ElementsMatch(t, expired, testCase.expired)
 		})
 	}
 }

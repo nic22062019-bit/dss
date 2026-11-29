@@ -20,8 +20,8 @@ func isaRecordFromModel(isa *ridmodels.IdentificationServiceArea, updatedAt time
 		URL:        isa.URL,
 		Owner:      isa.Owner,
 		Cells:      slices.Clone(isa.Cells),
-		StartTime:  utils.ClonePtr(isa.StartTime),
-		EndTime:    utils.ClonePtr(isa.EndTime),
+		StartTime:  *isa.StartTime,
+		EndTime:    *isa.EndTime,
 		AltitudeHi: utils.ClonePtr(isa.AltitudeHi),
 		AltitudeLo: utils.ClonePtr(isa.AltitudeLo),
 		Writer:     isa.Writer,
@@ -32,16 +32,18 @@ func isaRecordFromModel(isa *ridmodels.IdentificationServiceArea, updatedAt time
 // toModel rebuilds the ISA model
 func (rec *isaRecord) toModel() *ridmodels.IdentificationServiceArea {
 	return &ridmodels.IdentificationServiceArea{
-		ID:         rec.ID,
-		URL:        rec.URL,
-		Owner:      rec.Owner,
-		Cells:      slices.Clone(rec.Cells),
-		StartTime:  utils.ClonePtr(rec.StartTime),
-		EndTime:    utils.ClonePtr(rec.EndTime),
-		Version:    dssmodels.VersionFromTime(rec.UpdatedAt),
-		AltitudeHi: utils.ClonePtr(rec.AltitudeHi),
-		AltitudeLo: utils.ClonePtr(rec.AltitudeLo),
-		Writer:     rec.Writer,
+		ID:      rec.ID,
+		URL:     rec.URL,
+		Owner:   rec.Owner,
+		Version: dssmodels.VersionFromTime(rec.UpdatedAt),
+		Writer:  rec.Writer,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells:      slices.Clone(rec.Cells),
+			StartTime:  new(rec.StartTime),
+			EndTime:    new(rec.EndTime),
+			AltitudeHi: utils.ClonePtr(rec.AltitudeHi),
+			AltitudeLo: utils.ClonePtr(rec.AltitudeLo),
+		},
 	}
 }
 
@@ -61,7 +63,7 @@ func (r *repo) InsertISA(ctx context.Context, isa *ridmodels.IdentificationServi
 		return nil, stacktrace.NewError("ISA with id %s already exists", isa.ID)
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	rec := isaRecordFromModel(isa, now)
 	r.state.ISAs[isa.ID] = rec
@@ -77,7 +79,7 @@ func (r *repo) UpdateISA(ctx context.Context, isa *ridmodels.IdentificationServi
 		return nil, nil
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	rec := isaRecordFromModel(isa, now)
 	rec.Owner = prev.Owner // It's not possible to update the owner of an ISA, this ensure it's to changed to a new value.
@@ -108,11 +110,11 @@ func (r *repo) SearchISAs(_ context.Context, cells s2.CellUnion, earliest *time.
 	var out []*ridmodels.IdentificationServiceArea
 	for _, rec := range r.state.ISAs {
 		// ends_at >= earliest
-		if rec.EndTime == nil || rec.EndTime.Before(*earliest) { // TODO: Don't allow endtime to be null, see #1492
+		if rec.EndTime.Before(*earliest) {
 			continue
 		}
 		// COALESCE(starts_at <= latest, true)
-		if latest != nil && rec.StartTime != nil && rec.StartTime.After(*latest) { // TODO: Don't allow startup to be null, see #1492
+		if latest != nil && rec.StartTime.After(*latest) {
 			continue
 		}
 		if !overlaps(rec.Cells, want) {
@@ -120,15 +122,19 @@ func (r *repo) SearchISAs(_ context.Context, cells s2.CellUnion, earliest *time.
 		}
 		out = append(out, rec.toModel())
 
-		if len(out) > dssmodels.MaxResultLimit { // This mimics sqlstore behaviour, but it's not very good.
-			break
+		if len(out) > dssmodels.MaxResultLimit {
+			return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "More than %d ISAs match", dssmodels.MaxResultLimit)
 		}
 	}
 	return out, nil
 }
 
-func (r *repo) ListExpiredISAs(_ context.Context, writer string, threshold time.Time) ([]*ridmodels.IdentificationServiceArea, error) {
-	return listExpired[ridmodels.IdentificationServiceArea](r.state.ISAs, writer, threshold, dssmodels.MaxResultLimit), nil
+func (r *repo) ListExpiredISAs(_ context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	return listExpired(r.state.ISAs, threshold), nil
+}
+
+func (r *repo) DeleteExpiredISAs(_ context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	return deleteExpired(r.state.ISAs, threshold, limit), nil
 }
 
 func (r *repo) CountISAs(_ context.Context) (int64, error) {

@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.27.4-alpine AS build
 RUN apk add git bash make
 RUN mkdir /app
 WORKDIR /app
@@ -13,7 +13,7 @@ COPY cmds/dummy-oauth cmds/dummy-oauth
 
 RUN go install ./...
 
-FROM alpine:latest
+FROM alpine:3.24.4
 COPY --from=build /go/bin/dummy-oauth /usr/bin
 COPY build/test-certs /var/test-certs
 ENTRYPOINT ["/usr/bin/dummy-oauth"]

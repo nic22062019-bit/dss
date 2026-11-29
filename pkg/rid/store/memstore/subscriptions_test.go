@@ -28,40 +28,31 @@ var (
 				ID:                dssmodels.ID(uuid.New().String()),
 				Owner:             "myself",
 				URL:               "https://no/place/like/home",
-				StartTime:         &startTime,
-				EndTime:           &endTime,
 				NotificationIndex: 42,
 				Writer:            writer,
-				Cells: s2.CellUnion{
-					s2.CellID(overflow),
-					12494535935418957824,
+				CellsVolume4D: &dssmodels.CellsVolume4D{
+					StartTime: &startTime,
+					EndTime:   &endTime,
+					Cells: s2.CellUnion{
+						s2.CellID(overflow),
+						12494535935418957824,
+					},
 				},
 			},
 		},
 		{
-			name: "a subscription without startTime and with endTime",
-			input: &ridmodels.Subscription{
-				ID:                dssmodels.ID(uuid.New().String()),
-				Owner:             "myself",
-				URL:               "https://no/place/like/home",
-				EndTime:           &endTime,
-				NotificationIndex: 42,
-				Cells: s2.CellUnion{
-					12494535935418957824,
-				},
-			},
-		},
-		{
-			name: "a subscription without startTime and with endTime",
+			name: "a subscription with a different cell",
 			input: &ridmodels.Subscription{
 				ID:                dssmodels.ID(uuid.New().String()),
 				Owner:             "me",
 				URL:               "https://no/place/like/home",
-				StartTime:         &startTime,
-				EndTime:           &endTime,
 				NotificationIndex: 42,
-				Cells: s2.CellUnion{
-					12494535935418957824,
+				CellsVolume4D: &dssmodels.CellsVolume4D{
+					StartTime: &startTime,
+					EndTime:   &endTime,
+					Cells: s2.CellUnion{
+						12494535935418957824,
+					},
 				},
 			},
 		},
@@ -70,7 +61,7 @@ var (
 
 func TestStoreGetSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	for _, r := range subscriptionsPool {
@@ -90,7 +81,7 @@ func TestStoreGetSubscription(t *testing.T) {
 
 func TestStoreInsertSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	for _, r := range subscriptionsPool {
@@ -134,7 +125,7 @@ func TestStoreInsertSubscription(t *testing.T) {
 
 func TestStoreDeleteSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	for _, r := range subscriptionsPool {
@@ -162,7 +153,7 @@ func TestStoreDeleteSubscription(t *testing.T) {
 
 func TestStoreSearchSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now().UTC())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now().UTC())
 	repo := setUpStore(t)
 
 	var (
@@ -178,7 +169,6 @@ func TestStoreSearchSubscription(t *testing.T) {
 		}
 		owners = []dssmodels.Owner{
 			"me",
-			"my",
 			"self",
 		}
 	)
@@ -194,7 +184,7 @@ func TestStoreSearchSubscription(t *testing.T) {
 	// Test normal search
 	found, err := repo.SearchSubscriptions(ctx, cells)
 	require.NoError(t, err)
-	require.Len(t, found, 3)
+	require.Len(t, found, 2)
 	for _, owner := range owners {
 		found, err := repo.SearchSubscriptionsByOwner(ctx, cells, owner)
 		require.NoError(t, err)
@@ -207,21 +197,26 @@ func TestStoreSearchSubscription(t *testing.T) {
 
 func TestStoreExpiredSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
+	startTime := fakeClock.Now()
 	endTime := fakeClock.Now().Add(24 * time.Hour)
 	sub := &ridmodels.Subscription{
-		ID:      dssmodels.ID(uuid.New().String()),
-		Owner:   dssmodels.Owner("original owner"),
-		Cells:   s2.CellUnion{s2.CellID(12494535866699481088)},
-		EndTime: &endTime,
+		ID:    dssmodels.ID(uuid.New().String()),
+		Owner: dssmodels.Owner("original owner"),
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells: s2.CellUnion{s2.CellID(12494535866699481088)},
+
+			StartTime: &startTime,
+			EndTime:   &endTime,
+		},
 	}
 	_, err := repo.InsertSubscription(ctx, sub)
 	require.NoError(t, err)
 
 	// The subscription's endTime is 24 hours from now.
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now().Add(23*time.Hour))
+	ctx = timestamp.NewContext(ctx, fakeClock.Now().Add(23*time.Hour))
 
 	// We should still be able to find the subscription by searching and by ID.
 	subs, err := repo.SearchSubscriptionsByOwner(ctx, sub.Cells, "original owner")
@@ -233,7 +228,7 @@ func TestStoreExpiredSubscription(t *testing.T) {
 	require.NotNil(t, &ret)
 
 	// But now the subscription has expired.
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now().Add(25*time.Hour))
+	ctx = timestamp.NewContext(ctx, fakeClock.Now().Add(25*time.Hour))
 
 	subs, err = repo.SearchSubscriptionsByOwner(ctx, sub.Cells, "original owner")
 	require.NoError(t, err)
@@ -246,14 +241,16 @@ func TestStoreExpiredSubscription(t *testing.T) {
 
 func TestStoreSubscriptionWithNoGeoData(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	endTime := fakeClock.Now().Add(24 * time.Hour)
 	sub := &ridmodels.Subscription{
-		ID:      dssmodels.ID(uuid.New().String()),
-		Owner:   dssmodels.Owner("original owner"),
-		EndTime: &endTime,
+		ID:    dssmodels.ID(uuid.New().String()),
+		Owner: dssmodels.Owner("original owner"),
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			EndTime: &endTime,
+		},
 	}
 	_, err := repo.InsertSubscription(ctx, sub)
 	require.Error(t, err)
@@ -261,7 +258,7 @@ func TestStoreSubscriptionWithNoGeoData(t *testing.T) {
 
 func TestMaxSubscriptionCountInCellsByOwner(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	for _, s := range subscriptionsPool {
@@ -271,12 +268,12 @@ func TestMaxSubscriptionCountInCellsByOwner(t *testing.T) {
 
 	count, err := repo.MaxSubscriptionCountInCellsByOwner(ctx, s2.CellUnion{12494535935418957824}, "myself")
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	require.Equal(t, 1, count)
 }
 
 func TestListExpiredSubscriptions(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	fakeClock := clockwork.NewFakeClockAt(time.Now())
@@ -302,14 +299,14 @@ func TestListExpiredSubscriptions(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, subOut2)
 
-	subscriptions, err := repo.ListExpiredSubscriptions(ctx, writer, fakeClock.Now().Add(-30*time.Minute))
+	subscriptions, err := repo.ListExpiredSubscriptions(ctx, fakeClock.Now().Add(-30*time.Minute))
 	require.NoError(t, err)
 	require.Len(t, subscriptions, 1)
 }
 
 func TestListExpiredSubscriptionsWithEmptyWriter(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	// Insert Subscription with endtime 1 day from now
@@ -335,14 +332,53 @@ func TestListExpiredSubscriptionsWithEmptyWriter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, subOut2)
 
-	subscriptions, err := repo.ListExpiredSubscriptions(ctx, "", fakeClock.Now().Add(-30*time.Minute))
+	subscriptions, err := repo.ListExpiredSubscriptions(ctx, fakeClock.Now().Add(-30*time.Minute))
 	require.NoError(t, err)
 	require.Len(t, subscriptions, 1)
 }
 
+func TestDeleteExpiredSubscriptions(t *testing.T) {
+	ctx := context.Background()
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
+	repo := setUpStore(t)
+
+	start := fakeClock.Now().Add(-2 * time.Hour)
+	expiredEnd := fakeClock.Now().Add(-time.Hour)
+	activeEnd := fakeClock.Now().Add(time.Hour)
+	for _, sub := range []struct {
+		id  dssmodels.ID
+		end *time.Time
+	}{
+		{id: "00000000-0000-0000-0000-000000000003", end: &activeEnd},
+		{id: "00000000-0000-0000-0000-000000000002", end: &expiredEnd},
+		{id: "00000000-0000-0000-0000-000000000001", end: &expiredEnd},
+	} {
+		in := *subscriptionsPool[0].input
+		in.CellsVolume4D = &dssmodels.CellsVolume4D{Cells: in.Cells, StartTime: &start, EndTime: sub.end}
+		in.ID = sub.id
+		_, err := repo.InsertSubscription(ctx, &in)
+		require.NoError(t, err)
+	}
+
+	deleted, err := repo.DeleteExpiredSubscriptions(ctx, fakeClock.Now(), 1)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{"00000000-0000-0000-0000-000000000001"}, deleted)
+
+	deleted, err = repo.DeleteExpiredSubscriptions(ctx, fakeClock.Now(), 0)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{"00000000-0000-0000-0000-000000000002"}, deleted)
+
+	expired, err := repo.ListExpiredSubscriptions(ctx, fakeClock.Now())
+	require.NoError(t, err)
+	require.Empty(t, expired)
+	got, err := repo.GetSubscription(ctx, "00000000-0000-0000-0000-000000000003")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
 func TestStoreCountSubscription(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	for _, r := range subscriptionsPool {

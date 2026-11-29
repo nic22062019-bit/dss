@@ -1,3 +1,4 @@
+{{- if not .Values.raft.enabled }}
 {{- $dss := .Values.dss -}}
 
 {{- $datastoreImage := (include "datastoreImage" .) -}}
@@ -44,16 +45,17 @@ spec:
     spec:
       initContainers:
         {{- $waitForDatastore | nindent 8 }}
+        {{- if ne (toString $dss.conf.enableRid) "false" }}
         {{- $waitForRIDSchema | nindent 8 }}
+        {{- end }}
+        {{- if $dss.conf.enableScd }}
         {{- $waitForSCDSchema | nindent 8 }}
+        {{- end }}
       containers:
         - args:
-            - --accepted_jwt_audiences={{$dss.conf.hostname}}
-            - --addr=:8080
-{{ if $dss.conf.publicEndpoint }}
-            - --public_endpoint={{$dss.conf.publicEndpoint}}
-{{ end }}
-            - --locality={{$dss.conf.locality}}
+{{- range splitList "\n" (include "core-service-args" $) }}
+            - {{ . }}
+{{- end }}
             - --datastore_host={{ $datastoreHost }}
             - --datastore_port={{ $datastorePort }}
             - --datastore_user={{ $datastoreUser }}
@@ -65,33 +67,33 @@ spec:
             - --datastore_ssl_dir=/opt/yugabyte-certs
             - --datastore_ssl_mode=verify-full
 {{ end }}
-            - --dump_requests=true
-            - --enable_scd={{$dss.conf.enableScd}}
-            - --enable_scd_global_lock={{$dss.conf.enableScdGlobalLock | default false}}
-{{ if $dss.conf.enableTimeBasedNotificationIndex }}
-            - --enable_time_based_notification_index=true
-{{ end }}
-{{ if $dss.conf.enableDssMetrics }}
-            - --enable_metrics=true
-{{ end }}
-            - --gcp_prof_service_name=
-            {{- if $dss.conf.jwksEndpoint }}
-            - --jwks_endpoint={{ $dss.conf.jwksEndpoint }}
-            {{- end }}
-            {{- if $dss.conf.jwksKeyIds }}
-            - --jwks_key_ids={{ $dss.conf.jwksKeyIds | join "," }}
-            {{- end }}
-            {{- if $dss.conf.jwksRefreshInterval }}
-            - --jwks_refresh_interval={{ $dss.conf.jwksRefreshInterval }}
-            {{- end }}
-            {{- if $dss.conf.jwksKeyTtl }}
-            - --jwks_key_ttl={{ $dss.conf.jwksKeyTtl }}
-            {{- end }}
-            {{- if $dss.conf.pubKeys }}
-            - --public_key_files={{ $dss.conf.pubKeys | join "," }}
-            {{- end }}
           command:
             - core-service
+          {{- with $dss.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $dss.cpuRequest $dss.memoryRequest $dss.cpuLimit $dss.memoryLimit }}
+          resources:
+            {{- if or $dss.cpuRequest $dss.memoryRequest }}
+            requests:
+              {{- with $dss.cpuRequest }}
+              cpu: {{ . | quote }}
+              {{- end }}
+              {{- with $dss.memoryRequest }}
+              memory: {{ . | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if or $dss.cpuLimit $dss.memoryLimit }}
+            limits:
+              {{- with $dss.cpuLimit }}
+              cpu: {{ . | quote }}
+              {{- end }}
+              {{- with $dss.memoryLimit }}
+              memory: {{ . | quote }}
+              {{- end }}
+            {{- end }}
+          {{- end }}
           image: {{ $dss.image }}
           imagePullPolicy: {{ $dss.imagePullPolicy | default "Always" }}
           name: core-service
@@ -112,9 +114,13 @@ spec:
             {{- include "ca-certs:volumeMount" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 12 }}
             {{- include "client-certs:volumeMount" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 12 }}
             {{- include "public-certs:volumeMount" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 12 }}
-      imagePullSecrets: []
+      {{- with $.Values.dss.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . }}
+      {{- end }}
       terminationGracePeriodSeconds: 30
       volumes:
         {{- include "ca-certs:volume" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 8 }}
         {{- include "client-certs:volume" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 8 }}
         {{- include "public-certs:volume" (dict "cockroachdbEnabled" $.Values.cockroachdb.enabled ) | nindent 8 }}
+{{- end }}

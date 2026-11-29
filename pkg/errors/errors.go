@@ -16,10 +16,6 @@ const (
 	// larger than the max area allowed. See geo/s2.go.
 	AreaTooLarge = stacktrace.ErrorCode(iota)
 
-	// MissingOVNs is the error to signal that an AirspaceConflictResponse should
-	// be returned rather than the standard error response.
-	MissingOVNs
-
 	// AlreadyExists is used when attempting to create a resource that already
 	// exists.
 	AlreadyExists
@@ -49,6 +45,10 @@ const (
 	// Unavailable is used when an operation failed for a transient reason and
 	// may succeed if it is attempted again later.
 	Unavailable
+
+	// PreconditionFailed is used when a precondition for an operation is not met
+	// (e.g., a USS marked as Down attempting a disallowed operational intent mutation).
+	PreconditionFailed
 )
 
 func init() {

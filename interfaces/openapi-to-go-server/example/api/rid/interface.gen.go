@@ -78,7 +78,7 @@ type SearchIdentificationServiceAreasRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const SearchIdentificationServiceAreasOperationID = "SearchIdentificationServiceAreas"
+const SearchIdentificationServiceAreasOperationID = "rid.SearchIdentificationServiceAreas"
 
 func (request *SearchIdentificationServiceAreasRequest) OperationID() string {
 	return SearchIdentificationServiceAreasOperationID
@@ -92,10 +92,10 @@ type SearchIdentificationServiceAreasResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested area was too large.
 	Response413 *ErrorResponse
@@ -112,7 +112,7 @@ type GetIdentificationServiceAreaRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetIdentificationServiceAreaOperationID = "GetIdentificationServiceArea"
+const GetIdentificationServiceAreaOperationID = "rid.GetIdentificationServiceArea"
 
 func (request *GetIdentificationServiceAreaRequest) OperationID() string {
 	return GetIdentificationServiceAreaOperationID
@@ -126,10 +126,10 @@ type GetIdentificationServiceAreaResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested Entity could not be found.
 	Response404 *ErrorResponse
@@ -152,7 +152,7 @@ type CreateIdentificationServiceAreaRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const CreateIdentificationServiceAreaOperationID = "CreateIdentificationServiceArea"
+const CreateIdentificationServiceAreaOperationID = "rid.CreateIdentificationServiceArea"
 
 func (request *CreateIdentificationServiceAreaRequest) OperationID() string {
 	return CreateIdentificationServiceAreaOperationID
@@ -167,10 +167,10 @@ type CreateIdentificationServiceAreaResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * An Identification Service Area with the specified ID already exists and is owned by a different client.
 	// * Despite repeated attempts, the DSS was unable to update the DAR because of other simultaneous changes.
@@ -200,7 +200,7 @@ type UpdateIdentificationServiceAreaRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const UpdateIdentificationServiceAreaOperationID = "UpdateIdentificationServiceArea"
+const UpdateIdentificationServiceAreaOperationID = "rid.UpdateIdentificationServiceArea"
 
 func (request *UpdateIdentificationServiceAreaRequest) OperationID() string {
 	return UpdateIdentificationServiceAreaOperationID
@@ -215,10 +215,10 @@ type UpdateIdentificationServiceAreaResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * The specified Identification Service Area's current version does not match the provided version.
 	// * Despite repeated attempts, the DSS was unable to update the DAR because of other simultaneous changes.
@@ -242,7 +242,7 @@ type DeleteIdentificationServiceAreaRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const DeleteIdentificationServiceAreaOperationID = "DeleteIdentificationServiceArea"
+const DeleteIdentificationServiceAreaOperationID = "rid.DeleteIdentificationServiceArea"
 
 func (request *DeleteIdentificationServiceAreaRequest) OperationID() string {
 	return DeleteIdentificationServiceAreaOperationID
@@ -256,11 +256,11 @@ type DeleteIdentificationServiceAreaResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint.
 	// * The Identification Service Area does not belong to the client requesting deletion.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// Entity could not be deleted because it could not be found.
 	Response404 *ErrorResponse
@@ -281,7 +281,7 @@ type SearchSubscriptionsRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const SearchSubscriptionsOperationID = "SearchSubscriptions"
+const SearchSubscriptionsOperationID = "rid.SearchSubscriptions"
 
 func (request *SearchSubscriptionsRequest) OperationID() string {
 	return SearchSubscriptionsOperationID
@@ -295,10 +295,10 @@ type SearchSubscriptionsResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// The requested area was too large.
 	Response413 *ErrorResponse
@@ -315,7 +315,7 @@ type GetSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const GetSubscriptionOperationID = "GetSubscription"
+const GetSubscriptionOperationID = "rid.GetSubscription"
 
 func (request *GetSubscriptionRequest) OperationID() string { return GetSubscriptionOperationID }
 
@@ -327,10 +327,10 @@ type GetSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// The access token was decoded successfully but did not include a scope appropriate to this endpoint.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// A Subscription with the specified ID was not found.
 	Response404 *ErrorResponse
@@ -353,7 +353,7 @@ type CreateSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const CreateSubscriptionOperationID = "CreateSubscription"
+const CreateSubscriptionOperationID = "rid.CreateSubscription"
 
 func (request *CreateSubscriptionRequest) OperationID() string { return CreateSubscriptionOperationID }
 
@@ -366,11 +366,11 @@ type CreateSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
 	// * An EntityType was specified in `types_filter` to which the scopes included in the access token do not provide access.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * A Subscription with the specified ID already exists and is owned by a different client.
 	// * Despite repeated attempts, the DSS was unable to update the DAR because of other simultaneous changes.
@@ -400,7 +400,7 @@ type UpdateSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const UpdateSubscriptionOperationID = "UpdateSubscription"
+const UpdateSubscriptionOperationID = "rid.UpdateSubscription"
 
 func (request *UpdateSubscriptionRequest) OperationID() string { return UpdateSubscriptionOperationID }
 
@@ -413,11 +413,11 @@ type UpdateSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint or the request.
 	// * An EntityType was specified in `types_filter` to which the scopes included in the access token do not provide access.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// * The specified Subscriptions's current version does not match the provided version.
 	// * Despite repeated attempts, the DSS was unable to update the DAR because of other simultaneous changes.
@@ -441,7 +441,7 @@ type DeleteSubscriptionRequest struct {
 	Auth api.AuthorizationResult
 }
 
-const DeleteSubscriptionOperationID = "DeleteSubscription"
+const DeleteSubscriptionOperationID = "rid.DeleteSubscription"
 
 func (request *DeleteSubscriptionRequest) OperationID() string { return DeleteSubscriptionOperationID }
 
@@ -453,11 +453,11 @@ type DeleteSubscriptionResponseSet struct {
 	Response400 *ErrorResponse
 
 	// Bearer access token was not provided in Authorization header, token could not be decoded, or token was invalid.
-	Response401 *ErrorResponse
+	Response401 *api.ClientErrorBody
 
 	// * The access token was decoded successfully but did not include a scope appropriate to this endpoint.
 	// * The Entity does not belong to the client requesting deletion.
-	Response403 *ErrorResponse
+	Response403 *api.ClientErrorBody
 
 	// Subscription could not be deleted because it could not be found.
 	Response404 *ErrorResponse

@@ -5,14 +5,35 @@ import (
 
 	"github.com/interuss/dss/pkg/api"
 	restapi "github.com/interuss/dss/pkg/api/scdv1"
+	dssauth "github.com/interuss/dss/pkg/auth"
 	dsserr "github.com/interuss/dss/pkg/errors"
-	"github.com/interuss/dss/pkg/geo"
 	dssmodels "github.com/interuss/dss/pkg/models"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
+	"github.com/interuss/dss/pkg/scd/operations"
 	"github.com/interuss/dss/pkg/scd/repos"
 	dssstore "github.com/interuss/dss/pkg/store"
 	"github.com/interuss/stacktrace"
 )
+
+func validateRequestedSubscriptionScopes(authResult api.AuthorizationResult, params *restapi.PutSubscriptionParameters) error {
+	if params.NotifyForOperationalIntents != nil && *params.NotifyForOperationalIntents &&
+		!dssauth.HasScope(authResult.Scopes, restapi.UtmStrategicCoordinationScope) {
+		return stacktrace.NewErrorWithCode(
+			dsserr.PermissionDenied,
+			"Scope %s is required to request operational intent notifications",
+			restapi.UtmStrategicCoordinationScope,
+		)
+	}
+	if params.NotifyForConstraints != nil && *params.NotifyForConstraints &&
+		!dssauth.HasScope(authResult.Scopes, restapi.UtmConstraintProcessingScope) {
+		return stacktrace.NewErrorWithCode(
+			dsserr.PermissionDenied,
+			"Scope %s is required to request constraint notifications",
+			restapi.UtmConstraintProcessingScope,
+		)
+	}
+	return nil
+}
 
 func (a *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubscriptionRequest,
 ) restapi.CreateSubscriptionResponseSet {
@@ -22,20 +43,25 @@ func (a *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(req.BodyParseError, dsserr.BadRequest, "Malformed params"))}}
 	}
 	if req.Auth.ClientID == nil {
-		return restapi.CreateSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.CreateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
-	if err := a.validatePutSubscriptionParams(req.Subscriptionid, req.Body); err != nil {
+	if err := validateRequestedSubscriptionScopes(req.Auth, req.Body); err != nil {
+		return restapi.CreateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
+			Message: dsserr.Handle(ctx, err)}}
+	}
+	payload, err := operations.NewCreateSubscriptionPayload(req.Subscriptionid, dssmodels.Manager(*req.Auth.ClientID), req.Body, a.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}}
 	}
 
-	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.PutSubscriptionResponse](ctx, a.Store, req)
+	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.PutSubscriptionResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not put subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.CreateSubscriptionResponseSet{Response403: errResp}
+			return restapi.CreateSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.AlreadyExists, dsserr.VersionMismatch:
 			return restapi.CreateSubscriptionResponseSet{Response409: errResp}
 		case dsserr.BadRequest, dsserr.NotFound:
@@ -57,20 +83,25 @@ func (a *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubs
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(req.BodyParseError, dsserr.BadRequest, "Malformed params"))}}
 	}
 	if req.Auth.ClientID == nil {
-		return restapi.UpdateSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.UpdateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
-	if err := a.validatePutSubscriptionParams(req.Subscriptionid, req.Body); err != nil {
+	if err := validateRequestedSubscriptionScopes(req.Auth, req.Body); err != nil {
+		return restapi.UpdateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
+			Message: dsserr.Handle(ctx, err)}}
+	}
+	payload, err := operations.NewUpdateSubscriptionPayload(req.Subscriptionid, dssmodels.Manager(*req.Auth.ClientID), req.Version, req.Body, a.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}}
 	}
 
-	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.PutSubscriptionResponse](ctx, a.Store, req)
+	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.PutSubscriptionResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not put subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.UpdateSubscriptionResponseSet{Response403: errResp}
+			return restapi.UpdateSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.AlreadyExists, dsserr.VersionMismatch:
 			return restapi.UpdateSubscriptionResponseSet{Response409: errResp}
 		case dsserr.BadRequest, dsserr.NotFound:
@@ -84,56 +115,12 @@ func (a *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubs
 	return restapi.UpdateSubscriptionResponseSet{Response200: res}
 }
 
-// validatePutSubscriptionParams performs the request validation that can be done ahead of the transaction
-func (a *Server) validatePutSubscriptionParams(subscriptionid restapi.SubscriptionID, params *restapi.PutSubscriptionParameters) error {
-	// Retrieve Subscription ID
-	if _, err := dssmodels.IDFromString(string(subscriptionid)); err != nil {
-		return stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format: `%s`", subscriptionid)
-	}
-
-	if !a.AllowHTTPBaseUrls {
-		err := scdmodels.ValidateUSSBaseURL(string(params.UssBaseUrl))
-		if err != nil {
-			return stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to validate base URL")
-		}
-	}
-
-	// Parse extents
-	// If end time is not specified, the value will be chosen automatically by the DSS.
-	// If start time is not specified, it will default to the time the request is processed.
-	extents, err := scdmodels.Volume4DFromSCDRest(&params.Extents)
-	if err != nil {
-		return stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Unable to parse extents")
-	}
-
-	// Construct requested Subscription model
-	_, err = extents.CalculateSpatialCovering()
-	switch err {
-	case nil, geo.ErrMissingSpatialVolume, geo.ErrMissingFootprint:
-		// We may be able to fill these values from a previous Subscription or via defaults.
-	default:
-		return stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid area")
-	}
-
-	notifyForOperationalIntents := params.NotifyForOperationalIntents != nil && *params.NotifyForOperationalIntents
-	notifyForConstraints := params.NotifyForConstraints != nil && *params.NotifyForConstraints
-
-	// Validate requested Subscription
-	if !notifyForOperationalIntents && !notifyForConstraints {
-		return stacktrace.NewErrorWithCode(dsserr.BadRequest, "No notification triggers requested for Subscription")
-	}
-
-	// TODO: Check scopes to verify requested information (op intents or constraints) may be requested
-
-	return nil
-}
-
 // GetSubscription returns a single subscription for the given ID.
 func (a *Server) GetSubscription(ctx context.Context, req *restapi.GetSubscriptionRequest,
 ) restapi.GetSubscriptionResponseSet {
 
 	// Retrieve Subscription ID
-	_, err := dssmodels.IDFromString(string(req.Subscriptionid))
+	id, err := dssmodels.IDFromString(string(req.Subscriptionid))
 	if err != nil {
 		return restapi.GetSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format: `%s`", req.Subscriptionid))}}
@@ -141,17 +128,19 @@ func (a *Server) GetSubscription(ctx context.Context, req *restapi.GetSubscripti
 
 	// Retrieve ID of client making call
 	if req.Auth.ClientID == nil {
-		return restapi.GetSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.GetSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.GetSubscriptionResponse](ctx, a.Store, req)
+	payload := operations.NewGetSubscriptionPayload(id, dssmodels.Manager(*req.Auth.ClientID))
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.GetSubscriptionResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not get subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.GetSubscriptionResponseSet{Response403: errResp}
+			return restapi.GetSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.BadRequest:
 			return restapi.GetSubscriptionResponseSet{Response400: errResp}
 		case dsserr.NotFound:
@@ -181,8 +170,8 @@ func (a *Server) QuerySubscriptions(ctx context.Context, req *restapi.QuerySubsc
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing area_of_interest"))}}
 	}
 
-	// Parse area of interest to common Volume4D
-	_, err := scdmodels.Volume4DFromSCDRest(aoi)
+	// Parse area of interest to a cells-native volume
+	cellsVolume, err := scdmodels.CellsVolume4DFromSCDRest(aoi)
 	if err != nil {
 		return restapi.QuerySubscriptionsResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to convert to internal geometry model"))}}
@@ -190,11 +179,13 @@ func (a *Server) QuerySubscriptions(ctx context.Context, req *restapi.QuerySubsc
 
 	// Retrieve ID of client making call
 	if req.Auth.ClientID == nil {
-		return restapi.QuerySubscriptionsResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.QuerySubscriptionsResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.QuerySubscriptionsResponse](ctx, a.Store, req)
+	payload := operations.NewQuerySubscriptionsPayload(cellsVolume, dssmodels.Manager(*req.Auth.ClientID))
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.QuerySubscriptionsResponse](ctx, a.Store, payload)
 	if err != nil {
 
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
@@ -202,7 +193,7 @@ func (a *Server) QuerySubscriptions(ctx context.Context, req *restapi.QuerySubsc
 		case dsserr.BadRequest:
 			return restapi.QuerySubscriptionsResponseSet{Response400: errResp}
 		case dsserr.PermissionDenied:
-			return restapi.QuerySubscriptionsResponseSet{Response403: errResp}
+			return restapi.QuerySubscriptionsResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.AreaTooLarge:
 			return restapi.QuerySubscriptionsResponseSet{Response413: errResp}
 		default:
@@ -220,7 +211,7 @@ func (a *Server) DeleteSubscription(ctx context.Context, req *restapi.DeleteSubs
 ) restapi.DeleteSubscriptionResponseSet {
 
 	// Retrieve Subscription ID
-	_, err := dssmodels.IDFromString(string(req.Subscriptionid))
+	id, err := dssmodels.IDFromString(string(req.Subscriptionid))
 	if err != nil {
 		return restapi.DeleteSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
@@ -235,17 +226,19 @@ func (a *Server) DeleteSubscription(ctx context.Context, req *restapi.DeleteSubs
 
 	// Retrieve ID of client making call
 	if req.Auth.ClientID == nil {
-		return restapi.DeleteSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.DeleteSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.DeleteSubscriptionResponse](ctx, a.Store, req)
+	payload := operations.NewDeleteSubscriptionPayload(id, dssmodels.Manager(*req.Auth.ClientID), version)
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.DeleteSubscriptionResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not delete subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.DeleteSubscriptionResponseSet{Response403: errResp}
+			return restapi.DeleteSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.BadRequest:
 			return restapi.DeleteSubscriptionResponseSet{Response400: errResp}
 		case dsserr.NotFound:

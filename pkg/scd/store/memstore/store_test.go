@@ -2,13 +2,18 @@ package memstore
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/golang/geo/s2"
+	dsserr "github.com/interuss/dss/pkg/errors"
 	dssmodels "github.com/interuss/dss/pkg/models"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
 	"github.com/interuss/dss/pkg/timestamp"
+	"github.com/interuss/stacktrace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +45,7 @@ func setUpStore(t *testing.T) *repo {
 // writeCtx returns a context carrying a deterministic write timestamp so that
 // updated_at is controlled in tests.
 func writeCtx() context.Context {
-	return timestamp.WithRequestTimestamp(context.Background(), writeTime)
+	return timestamp.NewContext(context.Background(), writeTime)
 }
 
 func sampleConstraint() *scdmodels.Constraint {
@@ -48,12 +53,8 @@ func sampleConstraint() *scdmodels.Constraint {
 		ID:            constraintId,
 		Manager:       manager,
 		Version:       1,
-		StartTime:     &startTime,
-		EndTime:       &endTime,
 		USSBaseURL:    "https://dummy.uss",
-		AltitudeLower: &altLow,
-		AltitudeUpper: &altHigh,
-		Cells:         cells,
+		CellsVolume4D: cellsVolume4D(cells, &startTime, &endTime, &altLow, &altHigh),
 	}
 }
 
@@ -65,9 +66,7 @@ func sampleSubscription() *scdmodels.Subscription {
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        true,
-		StartTime:                   &startTime,
-		EndTime:                     &endTime,
-		Cells:                       cells,
+		CellsVolume4D:               cellsVolume4D(cells, &startTime, &endTime, nil, nil),
 	}
 }
 
@@ -78,13 +77,9 @@ func sampleOperationalIntent() *scdmodels.OperationalIntent {
 		Manager:        manager,
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &startTime,
-		EndTime:        &endTime,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sid,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D:  cellsVolume4D(cells, &startTime, &endTime, &altLow, &altHigh),
 	}
 }
 
@@ -95,18 +90,14 @@ func sampleAvailability() *scdmodels.UssAvailabilityStatus {
 	}
 }
 
-// volume4D builds a Volume4D whose footprint covers the provided cells.
-func volume4D(cu s2.CellUnion, start, end *time.Time, altLo, altHi *float32) *dssmodels.Volume4D {
-	return &dssmodels.Volume4D{
-		StartTime: start,
-		EndTime:   end,
-		SpatialVolume: &dssmodels.Volume3D{
-			AltitudeLo: altLo,
-			AltitudeHi: altHi,
-			Footprint: dssmodels.GeometryFunc(func() (s2.CellUnion, error) {
-				return cu, nil
-			}),
-		},
+// cellsVolume4D builds a SpatialTemporalcellsVolume covering the provided cells.
+func cellsVolume4D(cu s2.CellUnion, start, end *time.Time, altLo, altHi *float32) *dssmodels.CellsVolume4D {
+	return &dssmodels.CellsVolume4D{
+		Cells:      cu,
+		StartTime:  start,
+		EndTime:    end,
+		AltitudeLo: altLo,
+		AltitudeHi: altHi,
 	}
 }
 
@@ -127,8 +118,8 @@ func TestCheckpointRestoreRoundTrip(t *testing.T) {
 
 	// Mutate after the checkpoint.
 	require.NoError(t, r.DeleteConstraint(ctx, constraintId))
-	require.NoError(t, r.DeleteSubscription(ctx, subscriptionId))
 	require.NoError(t, r.DeleteOperationalIntent(ctx, operationalIntentId))
+	require.NoError(t, r.DeleteSubscription(ctx, subscriptionId))
 
 	// Restore brings everything back.
 	r.Restore()
@@ -144,6 +135,59 @@ func TestCheckpointRestoreRoundTrip(t *testing.T) {
 	require.NotNil(t, oi)
 }
 
+func TestDeleteExpired(t *testing.T) {
+	threshold := writeTime
+	newStore := func() map[dssmodels.ID]*subscriptionRecord {
+		return map[dssmodels.ID]*subscriptionRecord{
+			"c":      {ID: "c", EndTime: threshold.Add(-time.Hour)},
+			"a":      {ID: "a", EndTime: threshold.Add(-time.Minute)},
+			"b":      {ID: "b", EndTime: threshold},
+			"active": {ID: "active", EndTime: threshold.Add(time.Nanosecond)},
+		}
+	}
+
+	testCases := []struct {
+		name      string
+		limit     int
+		deleted   []dssmodels.ID
+		remaining []dssmodels.ID
+	}{{
+		name:      "unlimited",
+		limit:     0,
+		deleted:   []dssmodels.ID{"a", "b", "c"},
+		remaining: []dssmodels.ID{"active"},
+	}, {
+		name:      "limit keeps the smallest IDs",
+		limit:     2,
+		deleted:   []dssmodels.ID{"a", "b"},
+		remaining: []dssmodels.ID{"active", "c"},
+	}, {
+		name:      "limit above the number of expired records",
+		limit:     10,
+		deleted:   []dssmodels.ID{"a", "b", "c"},
+		remaining: []dssmodels.ID{"active"},
+	}}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			store := newStore()
+			require.Equal(t, testCase.deleted, deleteExpired(store, threshold, testCase.limit))
+			require.ElementsMatch(t, testCase.remaining, slices.Collect(maps.Keys(store)))
+		})
+	}
+}
+
+func TestListExpired(t *testing.T) {
+	threshold := writeTime
+	store := map[dssmodels.ID]*subscriptionRecord{
+		"c":      {ID: "c", EndTime: threshold.Add(-time.Hour)},
+		"a":      {ID: "a", EndTime: threshold.Add(-time.Minute)},
+		"b":      {ID: "b", EndTime: threshold},
+		"active": {ID: "active", EndTime: threshold.Add(time.Nanosecond)},
+	}
+	require.Equal(t, []dssmodels.ID{"a", "b", "c"}, listExpired(store, threshold))
+	require.Len(t, store, 4, "listing must not delete")
+}
+
 func TestCheckpointIsolatesNotificationIndex(t *testing.T) {
 	ctx := writeCtx()
 	r := setUpStore(t)
@@ -154,7 +198,7 @@ func TestCheckpointIsolatesNotificationIndex(t *testing.T) {
 	r.Checkpoint()
 
 	// In-place notification-index bump must not leak into the checkpoint.
-	bumped, err := r.IncrementNotificationIndicesForOperationalIntents(ctx, volume4D(cells, nil, nil, nil, nil))
+	bumped, err := r.IncrementNotificationIndicesForOperationalIntents(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, bumped, 1)
 	require.Equal(t, sub.NotificationIndex+1, bumped[0].NotificationIndex)
@@ -163,4 +207,39 @@ func TestCheckpointIsolatesNotificationIndex(t *testing.T) {
 	restored, err := r.GetSubscription(ctx, subscriptionId)
 	require.NoError(t, err)
 	require.Equal(t, sub.NotificationIndex, restored.NotificationIndex)
+}
+
+func limitID(i int) dssmodels.ID {
+	return dssmodels.ID(fmt.Sprintf("00000185-e36d-40be-8d38-%012d", i))
+}
+
+func TestSearchMoreThanMaxResultLimit(t *testing.T) {
+	ctx := writeCtx()
+	r := setUpStore(t)
+	for i := range dssmodels.MaxResultLimit + 1 {
+		oi := sampleOperationalIntent()
+		oi.ID = limitID(i)
+		_, err := r.UpsertOperationalIntent(ctx, oi)
+		require.NoError(t, err)
+
+		c := sampleConstraint()
+		c.ID = limitID(i)
+		_, err = r.UpsertConstraint(ctx, c)
+		require.NoError(t, err)
+
+		s := sampleSubscription()
+		s.ID = limitID(i)
+		_, err = r.UpsertSubscription(ctx, s)
+		require.NoError(t, err)
+	}
+	volume := cellsVolume4D(cells, nil, nil, nil, nil)
+
+	_, err := r.SearchOperationalIntents(ctx, volume)
+	require.Equal(t, dsserr.BadRequest, stacktrace.GetCode(err))
+
+	_, err = r.SearchConstraints(ctx, volume)
+	require.Equal(t, dsserr.BadRequest, stacktrace.GetCode(err))
+
+	_, err = r.SearchSubscriptions(ctx, volume)
+	require.Equal(t, dsserr.BadRequest, stacktrace.GetCode(err))
 }

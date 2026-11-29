@@ -39,7 +39,7 @@ func setUpStore(ctx context.Context, t *testing.T) (*sqlstore.Store[repos.Reposi
 	require.NoError(t, err)
 	return store, func() {
 		require.NoError(t, cleanUp(ctx, store))
-		require.NoError(t, store.Close())
+		require.NoError(t, store.Shutdown(ctx))
 	}
 }
 
@@ -84,8 +84,10 @@ func TestDatabaseEnsuresBeginsBeforeExpires(t *testing.T) {
 		Owner:             "me-myself-and-i",
 		URL:               "https://no/place/like/home",
 		NotificationIndex: 42,
-		StartTime:         &begins,
-		EndTime:           &expires,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime: &begins,
+			EndTime:   &expires,
+		},
 	})
 	require.Error(t, err)
 }

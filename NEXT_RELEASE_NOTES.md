@@ -33,15 +33,15 @@ The release notes should contain at least the following sections:
 
 #### Minimal database schema version
 
-| Schema  | CockroachDB  | Yugabyte |
-|---------|--------------|----------|
-| RID     | vX.Y.Z       | vX.Y.Z   |
-| SCD     | vX.Y.Z       | vX.Y.Z   |
-| AUX     | vX.Y.Z       | vX.Y.Z   |
+| Schema | CockroachDB | Yugabyte |
+| ------ | ----------- | -------- |
+| RID    | vX.Y.Z      | vX.Y.Z   |
+| SCD    | vX.Y.Z      | vX.Y.Z   |
+| AUX    | vX.Y.Z      | vX.Y.Z   |
 
---------------------------------------------------------------------------------------------------------------------
+---
 
-# Release Notes for vX.Y.Z
+# Release Notes for v0.25.0
 
 ## Mandatory migration tasks
 
@@ -51,8 +51,8 @@ The release notes should contain at least the following sections:
 
 ## Minimal database schema version
 
-| Schema  | CockroachDB | Yugabyte |
-|---------|-------------|----------|
-| AUX     |             |          |
-| RID     |             |          |
-| SCD     |             |          |
+| Schema | CockroachDB | Yugabyte |
+| ------ | ----------- | -------- |
+| AUX    |             |          |
+| RID    |             |          |
+| SCD    |             |          |

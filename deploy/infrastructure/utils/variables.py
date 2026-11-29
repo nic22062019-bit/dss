@@ -4,15 +4,16 @@
 # This is particularly helpful since most of the variables are nested in submodules
 # (See modules and dependencies in /deploy/infrastructure).
 
+import argparse
+import re
+import sys
+import textwrap
 from os import listdir
-from os.path import isfile, join, abspath, dirname, exists
+from os.path import abspath, dirname, exists, isfile, join
+
 import hcl2
 import marko
-import argparse
-import sys
 from hcl2 import SerializationOptions
-import re
-import textwrap
 
 DEFINITIONS_PATH = join(abspath(dirname(__file__)), "definitions")
 GENERATED_TFVARS_MD_FILENAME = "TFVARS.gen.md"
@@ -38,39 +39,72 @@ GLOBAL_VARIABLES = [
 COMMONS_DSS_VARIABLES = GLOBAL_VARIABLES + [
     "image",
     "image_pull_secret",
+    "core_service_image_pull_policy",
     "authorization",
+    "enable_rid",
     "enable_scd",
     "enable_scd_global_lock",
     "enable_time_based_notification_index",
+    "dump_requests",
     "should_init",
     "desired_rid_db_version",
     "desired_scd_db_version",
     "desired_aux_db_version",
+    "schema_manager_enabled",
+    "schema_manager_image",
     "crdb_image_tag",
     "crdb_cluster_name",
+    "crdb_cache",
+    "crdb_max_sql_memory",
+    "crdb_cpu_request",
+    "crdb_memory_request",
+    "crdb_cpu_limit",
+    "crdb_memory_limit",
+    "crdb_env",
+    "crdb_enable_liveness_probe",
+    "crdb_enable_readiness_probe",
+    "core_service_cpu_request",
+    "core_service_memory_request",
+    "core_service_cpu_limit",
+    "core_service_memory_limit",
+    "core_service_env",
+    "gcp_prof_service_name",
     "locality",
     "datastore_max_open_conns",
     "crdb_external_nodes",
     "kubernetes_namespace",
+    "psp_role_ref",
     "yugabyte_cloud",
     "yugabyte_region",
     "yugabyte_zone",
     "yugabyte_light_resources",
     "yugabyte_external_nodes",
+    "raft_cluster_id",
+    "raft_port",
+    "raft_tls_secret",
+    "raft_storage_size",
+    "raft_automatic_bootstrap",
+    "raft_automatic_bootstrap_nodes",
+    "certificates_organization",
     "evict_enable_scd_cron",
     "evict_scd_schedule",
     "evict_scd_ttl",
     "evict_scd_timeout",
+    "evict_scd_limit",
+    "evict_scd_batch_size",
     "evict_scd_operational_intents",
     "evict_scd_subscriptions",
     "evict_enable_rid_cron",
     "evict_rid_schedule",
     "evict_rid_ttl",
     "evict_rid_timeout",
+    "evict_rid_limit",
+    "evict_rid_batch_size",
     "evict_rid_isas",
     "evict_rid_subscriptions",
     "enable_monitoring",
     "enable_dss_metrics",
+    "alerting",
 ]
 
 # dependencies/terraform-*-kubernetes
@@ -92,6 +126,7 @@ GOOGLE_MODULE_VARIABLES = (
     GOOGLE_KUBERNETES_VARIABLES
     + [
         "google_kubernetes_storage_class",
+        "google_preshared_cert",
         "crdb_hostname_suffix",
         "crdb_locality",
     ]
@@ -105,6 +140,8 @@ AWS_KUBERNETES_VARIABLES = [
     "aws_route53_zone_id",
     "aws_iam_permissions_boundary",
     "aws_create_storage_class",
+    "aws_enable_node_auto_repair",
+    "aws_enable_node_monitoring_agent",
 ] + COMMON_KUBERNETES_VARIABLES
 
 # modules/terraform-aws-dss
@@ -220,7 +257,7 @@ def write_file(filepath: str, content: str) -> None:
     print("*****")
     print("** " + filepath)
     print(content)
-    with open(filepath, "wt") as file:
+    with open(filepath, "w") as file:
         file.write(content)
 
 
@@ -337,7 +374,7 @@ def read_file(file_path: str) -> str:
     Returns:
         the content of the file as a str
     """
-    with open(file_path, "r") as file:
+    with open(file_path) as file:
         content = file.read()
     return content
 

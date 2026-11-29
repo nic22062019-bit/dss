@@ -2,12 +2,10 @@
 
 import argparse
 import os
-from typing import List, Dict
-
-import yaml
 
 import apis
 import formatting
+import references
 import rendering
 
 
@@ -39,6 +37,15 @@ def _parse_args():
         help="Folder that will hold the generated output for an example entrypoint and implementations",
     )
 
+    parser.add_argument(
+        "--client",
+        dest="clients",
+        type=str,
+        action="append",
+        default=[],
+        help="Name of an API (its package) for which a Go client is also generated.  May be specified multiple times.",
+    )
+
     # General generation options
     parser.add_argument(
         "--api_import",
@@ -51,7 +58,12 @@ def _parse_args():
 
 
 def _generate_apis(
-    api_list: List[apis.API], apis_folder: str, api_import: str, ensure_500: bool
+    api_list: list[apis.API],
+    apis_folder: str,
+    api_import: str,
+    ensure_500: bool,
+    override_client_error_codes: set[int],
+    clients: list[str],
 ):
     """Generate Go libraries for APIs.
 
@@ -59,6 +71,8 @@ def _generate_apis(
     :param apis_folder: Root location where generated Go API packages should be written
     :param api_import: Go import path for the root api package
     :param ensure_500: True to auto-generate a 500 response for each operation when one is not already declared in the API
+    :param override_client_error_codes: HTTP status codes whose response body type is overridden with ClientErrorBody
+    :param clients: Packages of the APIs for which a client is also generated
     """
     api_package = formatting.package_of_import(api_import)
 
@@ -92,7 +106,9 @@ def _generate_apis(
             "<PACKAGE>": api.package,
             "<IMPORTS>": rendering.imports([api_import]),
             "<INTERFACES>": "\n".join(
-                rendering.implementation_interface(api, api_package, ensure_500)
+                rendering.implementation_interface(
+                    api, api_package, ensure_500, override_client_error_codes
+                )
             ),
         }
         with open(os.path.join(api_folder, "interface.gen.go"), "w") as f:
@@ -100,19 +116,20 @@ def _generate_apis(
             f.write(rendering.template_content("interface", interface_template_vars))
 
         # Generate Go server factory
-        routes, new_imports = rendering.routes(api, api_package, ensure_500)
+        routes, new_imports = rendering.routes(
+            api, api_package, ensure_500, override_client_error_codes
+        )
         server_template_vars = {
             "<PACKAGE>": api.package,
             "<IMPORTS>": rendering.imports(
-                list(new_imports)
-                + [
-                    api_import,
-                    "fmt",
-                    "go.opentelemetry.io/otel",
-                    "go.opentelemetry.io/otel/trace",
-                    "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
-                    'semconv "go.opentelemetry.io/otel/semconv/v1.40.0"',
-                ]
+                sorted(
+                    new_imports
+                    | {
+                        api_import,
+                        "go.opentelemetry.io/otel",
+                        "net/http",
+                    }
+                )
             ),
             "<API_PACKAGE>": api_package,
             "<ROUTES>": "\n".join(routes),
@@ -122,8 +139,33 @@ def _generate_apis(
             f.write(rendering.template_content("header", server_template_vars))
             f.write(rendering.template_content("server", server_template_vars))
 
+        # Generate Go client, if requested
+        if api.package in clients:
+            methods, new_imports = rendering.client_methods(
+                api, api_import, ensure_500, override_client_error_codes
+            )
+            client_template_vars = {
+                "<PACKAGE>": api.package,
+                "<IMPORTS>": rendering.imports(
+                    sorted(new_imports)
+                    + [
+                        "bytes",
+                        "context",
+                        "encoding/json",
+                        "fmt",
+                        "io",
+                        "net/http",
+                        "strings",
+                    ]
+                ),
+                "<METHODS>": "\n".join(methods),
+            }
+            with open(os.path.join(api_folder, "client.gen.go"), "w") as f:
+                f.write(rendering.template_content("header", client_template_vars))
+                f.write(rendering.template_content("client", client_template_vars))
 
-def _generate_example(api_list: List[apis.API], output_folder: str, api_import: str):
+
+def _generate_example(api_list: list[apis.API], output_folder: str, api_import: str):
     """Generate example implementations and entry point.
 
     :param api_list: APIs implemented and hosted in example
@@ -133,8 +175,8 @@ def _generate_example(api_list: List[apis.API], output_folder: str, api_import: 
     api_package = formatting.package_of_import(api_import)
 
     # Generate example Go API implementations
-    implementations: Dict[str, str] = {}
-    implementation_lines: List[str] = []
+    implementations: dict[str, str] = {}
+    implementation_lines: list[str] = []
     for api in api_list:
         implementation = (
             formatting.snake_case_to_pascal_case(api.package) + "Implementation"
@@ -165,7 +207,7 @@ def main():
     args = _parse_args()
 
     # Parse API definitions
-    api_list: List[apis.API] = []
+    api_list: list[apis.API] = []
     for api_declaration in args.apis:
         if "@" in api_declaration:
             input_yaml, package = api_declaration.split("@")
@@ -185,8 +227,7 @@ def main():
         else:
             tags = set()
 
-        with open(input_yaml, mode="r") as f:
-            spec = yaml.full_load(f)
+        spec = references.load_spec(input_yaml)
 
         api = apis.make_api(package, api_path, spec)
         if tags:
@@ -195,11 +236,21 @@ def main():
 
     # Render Go code
     if args.api_folder:
-        _generate_apis(api_list, args.api_folder, args.api_import, True)
-        os.system("cd {} && gofmt -s -w .".format(args.api_folder))
+        _generate_apis(
+            api_list,
+            args.api_folder,
+            args.api_import,
+            True,
+            {
+                401,
+                403,
+            },  # those should match the client error codes handled by 'setAuthError'
+            args.clients,
+        )
+        os.system(f"cd {args.api_folder} && gofmt -s -w .")
     if args.example_folder:
         _generate_example(api_list, args.example_folder, args.api_import)
-        os.system("cd {} && gofmt -s -w .".format(args.example_folder))
+        os.system(f"cd {args.example_folder} && gofmt -s -w .")
 
 
 if __name__ == "__main__":

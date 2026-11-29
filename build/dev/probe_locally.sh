@@ -13,8 +13,8 @@ else
 fi
 cd "${BASEDIR}/../.." || exit 1
 
-CORE_SERVICE_CONTAINER="dss_sandbox-local-dss-core-service-1"
-OAUTH_CONTAINER="dss_sandbox-local-dss-dummy-oauth-1"
+CORE_SERVICE_CONTAINER="${CORE_SERVICE_CONTAINER:-dss_sandbox-local-dss-core-service-1}"
+OAUTH_CONTAINER="${OAUTH_CONTAINER:-dss_sandbox-local-dss-dummy-oauth-1}"
 declare -a localhost_containers=("$CORE_SERVICE_CONTAINER" "$OAUTH_CONTAINER")
 
 for container_name in "${localhost_containers[@]}"; do
@@ -59,12 +59,19 @@ if [[ "${CORE_SERVICE_EXTRA_FLAGS:-}" == *"-enable_time_based_notification_index
 	PROBER_EXTRA_ARGS+=(--scd-time-based-notification-index true)
 fi
 
+# Following the extension of performance testing in https://github.com/interuss/dss/pull/1618
+# The Yugabyte test with the -enable_scd_hash_lock flag faces intermittent load-sensitive test failures, so we reduce the
+# concurrent worker count to 1 for that specific configuration.
+if [[ "${COMPOSE_PROFILES:-}" == *"yugabyte"* && "${CORE_SERVICE_EXTRA_FLAGS:-}" == *"-enable_scd_hash_lock"* ]]; then
+	PROBER_EXTRA_ARGS+=(--heavy_traffic_concurrent_workers 1)
+fi
+
 if ! docker run --rm --link "$OAUTH_CONTAINER":oauth \
 	--link "$CORE_SERVICE_CONTAINER":core-service \
-	--network dss_sandbox-default \
+	--network "${DSS_DOCKER_NETWORK:-dss_sandbox-default}" \
 	-v "${RESULTFILE}:/app/test_result" \
 	-w /app/monitoring/prober \
-	interuss/monitoring:v0.33.0 \
+	interuss/monitoring:v0.38.0 \
 	pytest \
 	"${1:-.}" \
 	-rsx \

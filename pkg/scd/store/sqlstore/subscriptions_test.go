@@ -23,37 +23,43 @@ var (
 		ID:                          sub1ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start1,
-		EndTime:                     &end1,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime: &start1,
+			EndTime:   &end1,
+			Cells:     cells,
+		},
 	}
 	sub2 = &scdmodels.Subscription{
 		ID:                          sub2ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start2,
-		EndTime:                     &end2,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime: &start2,
+			EndTime:   &end2,
+			Cells:     cells,
+		},
 	}
 	sub3 = &scdmodels.Subscription{
 		ID:                          sub3ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start3,
-		EndTime:                     &end3,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &models.CellsVolume4D{
+			StartTime: &start3,
+			EndTime:   &end3,
+			Cells:     cells,
+		},
 	}
 )
 
@@ -108,12 +114,7 @@ func TestListExpiredSubscriptions(t *testing.T) {
 			threshold := testCase.timeRef.Add(-testCase.ttl)
 			expired, err := r.ListExpiredSubscriptions(ctx, threshold)
 			require.NoError(t, err)
-
-			expiredIDs := make([]models.ID, 0, len(expired))
-			for _, expiredSub := range expired {
-				expiredIDs = append(expiredIDs, expiredSub.ID)
-			}
-			require.ElementsMatch(t, expiredIDs, testCase.expired)
+			require.ElementsMatch(t, expired, testCase.expired)
 		})
 	}
 }
@@ -125,7 +126,7 @@ func TestCellLockKeys(t *testing.T) {
 
 	adjacent := s2.CellUnion{}
 	cell := cells[0]
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		adjacent = append(adjacent, cell)
 		cell = cell.Next()
 	}

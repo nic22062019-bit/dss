@@ -7,8 +7,8 @@ import (
 	restapi "github.com/interuss/dss/pkg/api/scdv1"
 	dsserr "github.com/interuss/dss/pkg/errors"
 	dssmodels "github.com/interuss/dss/pkg/models"
-	"github.com/interuss/dss/pkg/scd/actions"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
+	"github.com/interuss/dss/pkg/scd/operations"
 	"github.com/interuss/dss/pkg/scd/repos"
 	dssstore "github.com/interuss/dss/pkg/store"
 	"github.com/interuss/dss/pkg/timestamp"
@@ -21,7 +21,7 @@ func (a *Server) DeleteConstraintReference(ctx context.Context, req *restapi.Del
 ) restapi.DeleteConstraintReferenceResponseSet {
 
 	// Retrieve Constraint ID
-	_, err := dssmodels.IDFromString(string(req.Entityid))
+	id, err := dssmodels.IDFromString(string(req.Entityid))
 	if err != nil {
 		return restapi.DeleteConstraintReferenceResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format: `%s`", req.Entityid))}}
@@ -29,7 +29,7 @@ func (a *Server) DeleteConstraintReference(ctx context.Context, req *restapi.Del
 
 	// Retrieve ID of client making call
 	if req.Auth.ClientID == nil {
-		return restapi.DeleteConstraintReferenceResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.DeleteConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing manager"))}}
 	}
 
@@ -39,13 +39,15 @@ func (a *Server) DeleteConstraintReference(ctx context.Context, req *restapi.Del
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing OVN for constraint to modify"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, req)
+	payload := operations.NewDeleteConstraintPayload(id, dssmodels.Manager(*req.Auth.ClientID), scdmodels.OVN(req.Ovn))
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not delete constraint")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.DeleteConstraintReferenceResponseSet{Response403: errResp}
+			return restapi.DeleteConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.BadRequest:
 			return restapi.DeleteConstraintReferenceResponseSet{Response400: errResp}
 		case dsserr.NotFound:
@@ -65,18 +67,20 @@ func (a *Server) DeleteConstraintReference(ctx context.Context, req *restapi.Del
 func (a *Server) GetConstraintReference(ctx context.Context, req *restapi.GetConstraintReferenceRequest,
 ) restapi.GetConstraintReferenceResponseSet {
 
-	_, err := dssmodels.IDFromString(string(req.Entityid))
+	id, err := dssmodels.IDFromString(string(req.Entityid))
 	if err != nil {
 		return restapi.GetConstraintReferenceResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format: `%s`", req.Entityid))}}
 	}
 
 	if req.Auth.ClientID == nil {
-		return restapi.GetConstraintReferenceResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.GetConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing manager"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.GetConstraintReferenceResponse](ctx, a.Store, req)
+	payload := operations.NewGetConstraintPayload(id, dssmodels.Manager(*req.Auth.ClientID))
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.GetConstraintReferenceResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not get constraint")
 		if stacktrace.GetCode(err) == dsserr.NotFound {
@@ -97,23 +101,23 @@ func (a *Server) CreateConstraintReference(ctx context.Context, req *restapi.Cre
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(req.BodyParseError, dsserr.BadRequest, "Malformed params"))}}
 	}
 	if req.Auth.ClientID == nil {
-		return restapi.CreateConstraintReferenceResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.CreateConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing manager"))}}
 	}
 
-	err := validateConstraintUpsertRequest(ctx, req.Entityid, req.Body, a.AllowHTTPBaseUrls)
+	payload, err := operations.NewCreateConstraintPayload(req.Entityid, dssmodels.Manager(*req.Auth.ClientID), req.Body, a.AllowHTTPBaseUrls, timestamp.MustFromContext(ctx))
 	if err != nil {
 		return restapi.CreateConstraintReferenceResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to validate Constraint upsert parameters"))}}
 	}
 
-	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, req)
+	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not put constraint")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.CreateConstraintReferenceResponseSet{Response403: errResp}
+			return restapi.CreateConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.CreateConstraintReferenceResponseSet{Response409: errResp}
 		case dsserr.BadRequest:
@@ -135,23 +139,23 @@ func (a *Server) UpdateConstraintReference(ctx context.Context, req *restapi.Upd
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(req.BodyParseError, dsserr.BadRequest, "Malformed params"))}}
 	}
 	if req.Auth.ClientID == nil {
-		return restapi.UpdateConstraintReferenceResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.UpdateConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing manager"))}}
 	}
 
-	err := validateConstraintUpsertRequest(ctx, req.Entityid, req.Body, a.AllowHTTPBaseUrls)
+	payload, err := operations.NewUpdateConstraintPayload(req.Entityid, req.Ovn, dssmodels.Manager(*req.Auth.ClientID), req.Body, a.AllowHTTPBaseUrls, timestamp.MustFromContext(ctx))
 	if err != nil {
 		return restapi.UpdateConstraintReferenceResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to validate Constraint upsert parameters"))}}
 	}
 
-	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, req)
+	res, err := dssstore.TransactWithResult[repos.Repository, *restapi.ChangeConstraintReferenceResponse](ctx, a.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not put constraint")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.UpdateConstraintReferenceResponseSet{Response403: errResp}
+			return restapi.UpdateConstraintReferenceResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.UpdateConstraintReferenceResponseSet{Response409: errResp}
 		case dsserr.BadRequest:
@@ -163,24 +167,6 @@ func (a *Server) UpdateConstraintReference(ctx context.Context, req *restapi.Upd
 	}
 
 	return restapi.UpdateConstraintReferenceResponseSet{Response200: res}
-}
-
-// validateConstraintUpsertRequest performs the request validation that can be done ahead of the transaction.
-// Note that this does NOT check for anything related to access controls: any error returned should be labeled as a dsserr.BadRequest.
-func validateConstraintUpsertRequest(ctx context.Context, entityid restapi.EntityID, params *restapi.PutConstraintReferenceParameters, allowHTTPBaseUrls bool) error {
-	_, err := actions.ValidateAndReturnConstraintUpsertParams(timestamp.MustGetRequestTimestamp(ctx), entityid, params)
-	if err != nil {
-		return err
-	}
-
-	if !allowHTTPBaseUrls {
-		err = scdmodels.ValidateUSSBaseURL(string(params.UssBaseUrl))
-		if err != nil {
-			return stacktrace.Propagate(err, "Failed to validate base URL")
-		}
-	}
-
-	return nil
 }
 
 // QueryConstraintReferences queries existing contraint refs in the given
@@ -200,14 +186,16 @@ func (a *Server) QueryConstraintReferences(ctx context.Context, req *restapi.Que
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing area_of_interest"))}}
 	}
 
-	// Parse area of interest to common Volume4D
-	_, err := scdmodels.Volume4DFromSCDRest(aoi)
+	// Parse area of interest to a cells-native volume
+	cellsVol4, err := scdmodels.CellsVolume4DFromSCDRest(aoi)
 	if err != nil {
 		return restapi.QueryConstraintReferencesResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to convert to internal geometry model"))}}
 	}
 
-	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.QueryConstraintReferencesResponse](ctx, a.Store, req)
+	payload := operations.NewQueryConstraintsPayload(cellsVol4, dssmodels.Manager(*req.Auth.ClientID))
+
+	response, err := dssstore.TransactWithResult[repos.Repository, *restapi.QueryConstraintReferencesResponse](ctx, a.Store, payload)
 	if err != nil {
 		return restapi.QueryConstraintReferencesResponseSet{Response500: &api.InternalServerErrorBody{
 			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Got an unexpected error"))}}

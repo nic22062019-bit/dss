@@ -1,6 +1,8 @@
 package memstore
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +37,29 @@ func TestSubscriptionUpsertGetDelete(t *testing.T) {
 	require.Nil(t, gone)
 }
 
+func TestSubscriptionDeleteCascadesToOperationalIntents(t *testing.T) {
+	ctx := writeCtx()
+	r := setUpStore(t)
+
+	_, err := r.UpsertSubscription(ctx, sub1)
+	require.NoError(t, err)
+	_, err = r.UpsertSubscription(ctx, sub2)
+	require.NoError(t, err)
+	_, err = r.UpsertOperationalIntent(ctx, oi1)
+	require.NoError(t, err)
+	_, err = r.UpsertOperationalIntent(ctx, oi2)
+	require.NoError(t, err)
+
+	require.NoError(t, r.DeleteSubscription(ctx, sub1ID))
+
+	gone, err := r.GetOperationalIntent(ctx, oi1ID)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+	kept, err := r.GetOperationalIntent(ctx, oi2ID)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
+}
+
 func TestSubscriptionGetMissingReturnsNil(t *testing.T) {
 	r := setUpStore(t)
 	got, err := r.GetSubscription(writeCtx(), subscriptionId)
@@ -53,12 +78,12 @@ func TestSearchSubscriptions(t *testing.T) {
 	_, err := r.UpsertSubscription(ctx, sampleSubscription())
 	require.NoError(t, err)
 
-	res, err := r.SearchSubscriptions(ctx, volume4D(cells, nil, nil, nil, nil))
+	res, err := r.SearchSubscriptions(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 
 	// No covering cells returns nil.
-	res, err = r.SearchSubscriptions(ctx, volume4D(s2.CellUnion{}, nil, nil, nil, nil))
+	res, err = r.SearchSubscriptions(ctx, cellsVolume4D(s2.CellUnion{}, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Nil(t, res)
 }
@@ -80,7 +105,7 @@ func TestIncrementNotificationIndicesForOperationalIntents(t *testing.T) {
 	_, err = r.UpsertSubscription(ctx, conSub)
 	require.NoError(t, err)
 
-	got, err := r.IncrementNotificationIndicesForOperationalIntents(ctx, volume4D(cells, nil, nil, nil, nil))
+	got, err := r.IncrementNotificationIndicesForOperationalIntents(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, opSub.ID, got[0].ID)
@@ -97,7 +122,7 @@ func TestIncrementNotificationIndicesForOperationalIntents(t *testing.T) {
 	require.Equal(t, conSub.NotificationIndex, other.NotificationIndex)
 
 	// No covering cells returns nil.
-	got, err = r.IncrementNotificationIndicesForOperationalIntents(ctx, volume4D(s2.CellUnion{}, nil, nil, nil, nil))
+	got, err = r.IncrementNotificationIndicesForOperationalIntents(ctx, cellsVolume4D(s2.CellUnion{}, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Nil(t, got)
 }
@@ -118,7 +143,7 @@ func TestIncrementNotificationIndicesForConstraints(t *testing.T) {
 	_, err = r.UpsertSubscription(ctx, opSub)
 	require.NoError(t, err)
 
-	got, err := r.IncrementNotificationIndicesForConstraints(ctx, volume4D(cells, nil, nil, nil, nil))
+	got, err := r.IncrementNotificationIndicesForConstraints(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, conSub.ID, got[0].ID)
@@ -145,37 +170,43 @@ var (
 		ID:                          sub1ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start1,
-		EndTime:                     &end1,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime: &start1,
+			EndTime:   &end1,
+			Cells:     cells,
+		},
 	}
 	sub2 = &scdmodels.Subscription{
 		ID:                          sub2ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start2,
-		EndTime:                     &end2,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime: &start2,
+			EndTime:   &end2,
+			Cells:     cells,
+		},
 	}
 	sub3 = &scdmodels.Subscription{
 		ID:                          sub3ID,
 		NotificationIndex:           1,
 		Manager:                     "unittest",
-		StartTime:                   &start3,
-		EndTime:                     &end3,
 		USSBaseURL:                  "https://dummy.uss",
 		NotifyForOperationalIntents: true,
 		NotifyForConstraints:        false,
 		ImplicitSubscription:        true,
-		Cells:                       cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime: &start3,
+			EndTime:   &end3,
+			Cells:     cells,
+		},
 	}
 )
 
@@ -223,12 +254,46 @@ func TestListExpiredSubscriptions(t *testing.T) {
 			threshold := testCase.timeRef.Add(-testCase.ttl)
 			expired, err := r.ListExpiredSubscriptions(ctx, threshold)
 			require.NoError(t, err)
-
-			expiredIDs := make([]dssmodels.ID, 0, len(expired))
-			for _, expiredSub := range expired {
-				expiredIDs = append(expiredIDs, expiredSub.ID)
-			}
-			require.ElementsMatch(t, expiredIDs, testCase.expired)
+			require.ElementsMatch(t, expired, testCase.expired)
 		})
 	}
+}
+
+func TestDeleteExpiredSubscriptions(t *testing.T) {
+	ctx := writeCtx()
+	r := setUpStore(t)
+
+	for _, sub := range []*scdmodels.Subscription{sub3, sub2, sub1} {
+		_, err := r.UpsertSubscription(ctx, sub)
+		require.NoError(t, err)
+	}
+	// Each operational intent references the subscription with the same number.
+	for _, oi := range []*scdmodels.OperationalIntent{oi1, oi2, oi3} {
+		_, err := r.UpsertOperationalIntent(ctx, oi)
+		require.NoError(t, err)
+	}
+	requireOperationalIntents := func(t *testing.T, want ...dssmodels.ID) {
+		t.Helper()
+		require.ElementsMatch(t, want, slices.Collect(maps.Keys(r.state.OperationalIntents)))
+	}
+
+	// sub1 and sub2 are expired, sub3 is not.
+	threshold := time.Date(2024, time.September, 16, 14, 0, 0, 0, time.UTC)
+
+	deleted, err := r.DeleteExpiredSubscriptions(ctx, threshold, 1)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{sub1ID}, deleted)
+	requireOperationalIntents(t, oi2ID, oi3ID)
+
+	deleted, err = r.DeleteExpiredSubscriptions(ctx, threshold, 0)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{sub2ID}, deleted)
+	requireOperationalIntents(t, oi3ID)
+
+	expired, err := r.ListExpiredSubscriptions(ctx, threshold)
+	require.NoError(t, err)
+	require.Empty(t, expired)
+	got, err := r.GetSubscription(ctx, sub3ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
 }

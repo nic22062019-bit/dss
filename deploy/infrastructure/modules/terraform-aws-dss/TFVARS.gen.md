@@ -15,6 +15,24 @@ The following table describes the variables of this terraform module.
             <th>Description</th>
         </thead>
         <tbody><tr>
+                <td>alerting (<code>object({<br/>smtp_smarthost = string,<br/> smtp_email = string,<br/> smtp_password = string,<br/> dest = string})<br/></code>)</td>
+                <td><p>Alerting by email with Alertmanager. Alerting is disabled when not set.</p>
+<ul>
+<li>smtp_smarthost: SMTP server, with its port.</li>
+<li>smtp_email: Email address sending the alerts, also used to authenticate on the SMTP server.</li>
+<li>smtp_password: Password to authenticate on the SMTP server.</li>
+<li>dest: Email address receiving the alerts.</li>
+</ul>
+<p>Example:</p>
+<pre><code>{
+  smtp_smarthost     = &quot;smtp.example.com:587&quot;
+  smtp_email         = &quot;dss@example.com&quot;
+  smtp_password      = &quot;password&quot;
+  dest               = &quot;team@example.com&quot;
+}
+</code></pre>
+</td>
+            </tr><tr>
                 <td>app_hostname (<code>string</code>)</td>
                 <td><p>Fully-qualified domain name of your HTTPS Gateway ingress endpoint.</p>
 <p>Example: <code>dss.example.com</code></p>
@@ -78,6 +96,31 @@ Example:</li>
 <p>Example: <code>true</code></p>
 <br/>Default value: <code>true</code></td>
             </tr><tr>
+                <td>aws_enable_node_auto_repair (<code>bool</code>)</td>
+                <td><p>Enable EKS node auto repair on the managed node group.</p>
+<p>When enabled, EKS monitors the health of the worker nodes and automatically replaces nodes
+which become unhealthy (for instance, nodes stuck in <code>NotReady</code>).
+This is particularly important for datastores, since a datastore pod cannot be rescheduled on
+another node already hosting a datastore pod.
+Nodes are repaired one at a time so that a majority of the datastore nodes stays available.</p>
+<p>This matches the default behavior of GKE node pools, where auto repair is enabled by default
+(see https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair).</p>
+<p>See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.</p>
+<p>Example: <code>true</code></p>
+<br/>Default value: <code>true</code></td>
+            </tr><tr>
+                <td>aws_enable_node_monitoring_agent (<code>bool</code>)</td>
+                <td><p>Install the EKS node monitoring agent add-on (<code>eks-node-monitoring-agent</code>).</p>
+<p>The agent runs on every worker node and reports additional node health conditions
+(container runtime, kernel, networking, storage). When EKS node auto repair is enabled
+on the node group, it uses them to detect and replace unhealthy nodes beyond the standard
+<code>Ready</code> condition.</p>
+<p>The agent runs as a privileged DaemonSet with the <code>NET_ADMIN</code> capability, so it is
+disabled by default. Review it against your security requirements before enabling it.</p>
+<p>See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.</p>
+<p>Example: <code>true</code></p>
+<br/>Default value: <code>false</code></td>
+            </tr><tr>
                 <td>aws_iam_permissions_boundary (<code>string</code>)</td>
                 <td><p>AWS IAM Policy ARN to be used for permissions boundaries on created roles.</p>
 <p>Example: <code>arn:aws:iam::123456789012:policy/GithubCIPermissionBoundaries</code></p>
@@ -115,19 +158,93 @@ Leave empty to disable record creation.</p>
 <p>Example: <code>Z0123456789ABCDEFGHIJ</code></p>
 </td>
             </tr><tr>
+                <td>certificates_organization (<code>string</code>)</td>
+                <td><p>Name of the organization operating this DSS instance, passed as --organization to dss-certs.py by the
+generated dss-certs.sh helper. The combination of the kubernetes context name and this organization
+shall be unique in the pool.</p>
+<p>Only used with the yugabyte and raft datastores.</p>
+<p>Example: <code>InterUSS</code></p>
+<br/>Default value: <code>"default_orga"</code></td>
+            </tr><tr>
                 <td>cluster_name (<code>string</code>)</td>
                 <td><p>Name of the kubernetes cluster that will host this DSS instance (should generally describe the DSS instance being hosted)</p>
 <p>Example: <code>dss-che-1</code></p>
 </td>
             </tr><tr>
+                <td>core_service_cpu_limit (<code>string</code>)</td>
+                <td><p>Kubernetes CPU limit of the core-service containers.
+Not set by default.</p>
+<p>Example: <code>0.5</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>core_service_cpu_request (<code>string</code>)</td>
+                <td><p>Kubernetes CPU request of the core-service containers.
+Not set by default.</p>
+<p>Example: <code>0.5</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>core_service_env (<code>map(string)</code>)</td>
+                <td><p>Additional environment variables of the core-service containers, for instance to tune the Go runtime.</p>
+<p>Example: <code>{ GOGC = &quot;80&quot;, GOMEMLIMIT = &quot;1800MiB&quot; }</code></p>
+<br/>Default value: <code>{}</code></td>
+            </tr><tr>
+                <td>core_service_image_pull_policy (<code>string</code>)</td>
+                <td><p>Kubernetes image pull policy of the core-service containers.
+When empty, <code>Always</code> is used (<code>IfNotPresent</code> on minikube with Tanka).</p>
+<p>Example: <code>IfNotPresent</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>core_service_memory_limit (<code>string</code>)</td>
+                <td><p>Kubernetes memory limit of the core-service containers.
+Not set by default.</p>
+<p>Example: <code>2Gi</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>core_service_memory_request (<code>string</code>)</td>
+                <td><p>Kubernetes memory request of the core-service containers.
+Not set by default.</p>
+<p>Example: <code>2Gi</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>crdb_cache (<code>string</code>)</td>
+                <td><p>Size of the CockroachDB storage engine cache, passed to the <code>--cache</code> flag of <code>cockroach start</code>.
+Either a percentage of the memory available to the container or an absolute size.</p>
+<p>Example: <code>25%</code> or <code>2GiB</code></p>
+<br/>Default value: <code>"25%"</code></td>
+            </tr><tr>
                 <td>crdb_cluster_name (<code>string</code>)</td>
                 <td><p>A string that specifies a CRDB cluster name. This is used together to ensure that all newly created
 nodes join the intended cluster when you are running multiple clusters.
 The CRDB cluster is automatically given a randomly-generated name if an empty string is provided.
-The CRDB cluster name must be 6-20 characters in length, and can include lowercase letters, numbers,
-and dashes (but no leading or trailing dashes). A cluster's name cannot be edited after it is created.</p>
+The CRDB cluster name must be 1-256 characters in length, start with a letter, and can include letters,
+numbers, and dashes (but no trailing dash). A cluster's name cannot be edited after it is created.</p>
 <p>Example: interuss-us-production</p>
 </td>
+            </tr><tr>
+                <td>crdb_cpu_limit (<code>string</code>)</td>
+                <td><p>Kubernetes CPU limit of the CockroachDB containers.
+Not set by default.</p>
+<p>Example: <code>3.5</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>crdb_cpu_request (<code>string</code>)</td>
+                <td><p>Kubernetes CPU request of the CockroachDB containers.
+Not set by default.</p>
+<p>Example: <code>3.5</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>crdb_enable_liveness_probe (<code>bool</code>)</td>
+                <td><p>Set this boolean false to replace the CockroachDB liveness probe by a probe that always succeeds. See https://github.com/interuss/dss/issues/1732 for potential reasons to do so.</p>
+<br/>Default value: <code>true</code></td>
+            </tr><tr>
+                <td>crdb_enable_readiness_probe (<code>bool</code>)</td>
+                <td><p>Set this boolean false to replace the CockroachDB readiness probe by a probe that always succeeds. See https://github.com/interuss/dss/issues/1732 for potential reasons to do so.</p>
+<br/>Default value: <code>true</code></td>
+            </tr><tr>
+                <td>crdb_env (<code>map(string)</code>)</td>
+                <td><p>Additional environment variables of the CockroachDB containers, for instance to tune the Go runtime.</p>
+<p>Example: <code>{ GOGC = &quot;80&quot;, GOMAXPROCS = &quot;2&quot; }</code></p>
+<br/>Default value: <code>{}</code></td>
             </tr><tr>
                 <td>crdb_external_nodes (<code>list(string)</code>)</td>
                 <td><p>Fully-qualified domain name of existing CRDB nodes outside of the cluster if you are joining an existing pool.
@@ -149,19 +266,37 @@ From v.17, the recommended CockroachDB version is v24.1.3.</p>
                 <td><p>This variable has been renamed to locality and is left to warn users about migration.</p>
 <br/>Default value: <code>""</code></td>
             </tr><tr>
+                <td>crdb_max_sql_memory (<code>string</code>)</td>
+                <td><p>Maximum memory CockroachDB can use for SQL queries, passed to the <code>--max-sql-memory</code> flag of <code>cockroach start</code>.
+Either a percentage of the memory available to the container or an absolute size.</p>
+<p>Example: <code>25%</code> or <code>2GiB</code></p>
+<br/>Default value: <code>"25%"</code></td>
+            </tr><tr>
+                <td>crdb_memory_limit (<code>string</code>)</td>
+                <td><p>Kubernetes memory limit of the CockroachDB containers.
+Not set by default.</p>
+<p>Example: <code>14Gi</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>crdb_memory_request (<code>string</code>)</td>
+                <td><p>Kubernetes memory request of the CockroachDB containers.
+Not set by default.</p>
+<p>Example: <code>14Gi</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
                 <td>datastore_max_open_conns (<code>number</code>)</td>
                 <td><p>Maximum number of open connections to the datastore.</p>
 <br/>Default value: <code>4</code></td>
             </tr><tr>
                 <td>datastore_type (<code>string</code>)</td>
                 <td><p>Type of datastore used</p>
-<p>Supported technologies: cockroachdb, yugabyte</p>
+<p>Supported technologies: cockroachdb, yugabyte, raft</p>
 <br/>Default value: <code>"cockroachdb"</code></td>
             </tr><tr>
                 <td>db_hostname_suffix (<code>string</code>)</td>
                 <td><p>The domain name suffix shared by all of your databases nodes.
 For instance, if your database nodes were addressable at 0.db.example.com,
-1.db.example.com and 2.db.example.com (CockroachDB) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
+1.db.example.com and 2.db.example.com (CockroachDB, Raft) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
 Example: db.example.com</p>
 </td>
             </tr><tr>
@@ -183,6 +318,12 @@ Use <code>latest</code> to use the latest schema version.</p>
 <p>Example: <code>3.1.0</code></p>
 <br/>Default value: <code>"latest"</code></td>
             </tr><tr>
+                <td>dump_requests (<code>bool</code>)</td>
+                <td><p>Set to true to log full HTTP requests and responses of the core-service.
+It dumps sensitive information to logs; intended only for debugging and/or development.</p>
+<p>Example: <code>false</code></p>
+<br/>Default value: <code>false</code></td>
+            </tr><tr>
                 <td>enable_dss_metrics (<code>bool</code>)</td>
                 <td><p>Enable DSS's prometheus metric.</p>
 <p>Require DSS version to be at least 0.23.0.</p>
@@ -193,6 +334,10 @@ Use <code>latest</code> to use the latest schema version.</p>
                 <td><p>Set to true to enable monitoring stack with prometheus / grafana.</p>
 <p>Example: <code>true</code></p>
 <br/>Default value: <code>false</code></td>
+            </tr><tr>
+                <td>enable_rid (<code>bool</code>)</td>
+                <td><p>Set this boolean true to enable ASTM F3411-19 and F3411-22a Remote ID functionalities</p>
+<br/>Default value: <code>true</code></td>
             </tr><tr>
                 <td>enable_scd (<code>bool</code>)</td>
                 <td><p>Set this boolean true to enable ASTM strategic conflict detection functionality</p>
@@ -214,13 +359,26 @@ Use <code>latest</code> to use the latest schema version.</p>
                 <td><p>Set this to true to enable the cron job that automatically cleanup expired SCD entries.</p>
 <br/>Default value: <code>false</code></td>
             </tr><tr>
+                <td>evict_rid_batch_size (<code>number</code>)</td>
+                <td><p>Number of entities deleted per batch query (per type) by each run of the RID eviction command.
+Set to 0 to delete all expired entities in a single query (per type).</p>
+<p>Example: <code>100</code></p>
+<br/>Default value: <code>0</code></td>
+            </tr><tr>
                 <td>evict_rid_isas (<code>bool</code>)</td>
                 <td><p>Set this to true to enable cleanup of RID ISAs.</p>
 <br/>Default value: <code>true</code></td>
             </tr><tr>
+                <td>evict_rid_limit (<code>number</code>)</td>
+                <td><p>Maximum number of entities deleted by each run of the RID eviction command.
+Set to 0 to delete all expired entities in a single run.</p>
+<p>Example: <code>1000</code></p>
+<br/>Default value: <code>0</code></td>
+            </tr><tr>
                 <td>evict_rid_schedule (<code>string</code>)</td>
-                <td><p>When the RID cleanup job shall be performed; expressed in cron format (https://crontab.guru/).</p>
-<br/>Default value: <code>"*/30 * * * *"</code></td>
+                <td><p>When the RID cleanup job shall be performed; expressed in cron format (https://crontab.guru/).
+Leave empty to run hourly at a minute deterministically derived from the locality.</p>
+<br/>Default value: <code>""</code></td>
             </tr><tr>
                 <td>evict_rid_subscriptions (<code>bool</code>)</td>
                 <td><p>Set this to true to enable cleanup of RID subscriptions.</p>
@@ -236,13 +394,26 @@ Leave empty to use the default value of the command.</p>
                 <td><p>How long expired RID items should stay before being automatically removed; expressed in Go duration format (https://pkg.go.dev/time#ParseDuration).</p>
 <br/>Default value: <code>"30m"</code></td>
             </tr><tr>
+                <td>evict_scd_batch_size (<code>number</code>)</td>
+                <td><p>Number of entities deleted per batch query (per type) by each run of the SCD eviction command.
+Set to 0 to delete all expired entities in a single query (per type).</p>
+<p>Example: <code>100</code></p>
+<br/>Default value: <code>0</code></td>
+            </tr><tr>
+                <td>evict_scd_limit (<code>number</code>)</td>
+                <td><p>Maximum number of entities deleted by each run of the SCD eviction command.
+Set to 0 to delete all expired entities in a single run.</p>
+<p>Example: <code>1000</code></p>
+<br/>Default value: <code>0</code></td>
+            </tr><tr>
                 <td>evict_scd_operational_intents (<code>bool</code>)</td>
                 <td><p>Set this to true to enable cleanup of SCD operational intents.</p>
 <br/>Default value: <code>true</code></td>
             </tr><tr>
                 <td>evict_scd_schedule (<code>string</code>)</td>
-                <td><p>When the SCD cleanup job shall be performed; expressed in cron format (https://crontab.guru/).</p>
-<br/>Default value: <code>"0 2 * * *"</code></td>
+                <td><p>When the SCD cleanup job shall be performed; expressed in cron format (https://crontab.guru/).
+Leave empty to run daily at 2 AM at a minute deterministically derived from the locality.</p>
+<br/>Default value: <code>""</code></td>
             </tr><tr>
                 <td>evict_scd_subscriptions (<code>bool</code>)</td>
                 <td><p>Set this to true to enable cleanup of SCD subscriptions.</p>
@@ -257,6 +428,11 @@ Leave empty to use the default value of the command.</p>
                 <td>evict_scd_ttl (<code>string</code>)</td>
                 <td><p>How long expired SCD items should stay before being automatically removed; expressed in Go duration format (https://pkg.go.dev/time#ParseDuration).</p>
 <br/>Default value: <code>"2688h"</code></td>
+            </tr><tr>
+                <td>gcp_prof_service_name (<code>string</code>)</td>
+                <td><p>Service name for the Go profiler of the core-service. The profiler is disabled when empty.</p>
+<p>Example: <code>dss-core-service</code></p>
+<br/>Default value: <code>""</code></td>
             </tr><tr>
                 <td>image (<code>string</code>)</td>
                 <td><p>URL of the DSS docker image.</p>
@@ -284,13 +460,13 @@ For docker hub private repository, use <code>docker.io</code> as <code>DOCKER_RE
 <br/>Default value: <code>""</code></td>
             </tr><tr>
                 <td>kubernetes_namespace (<code>string</code>)</td>
-                <td><p>Namespace where to deploy Kubernetes resources. Only default is supported at the moment.</p>
+                <td><p>Namespace where to deploy Kubernetes resources.</p>
 <p>Example: <code>default</code></p>
 <br/>Default value: <code>"default"</code></td>
             </tr><tr>
                 <td>kubernetes_version (<code>string</code>)</td>
                 <td><p>Desired version of the Kubernetes cluster control plane and nodes.</p>
-<p>Supported versions: 1.28 to 1.35</p>
+<p>Supported versions: 1.28 to 1.36</p>
 </td>
             </tr><tr>
                 <td>locality (<code>string</code>)</td>
@@ -312,11 +488,72 @@ Currently, only single node or three nodes deployments are supported.</p>
 <p>Example: <code>prometheus.dss.example.com</code></p>
 <br/>Default value: <code>""</code></td>
             </tr><tr>
+                <td>psp_role_ref (<code>string</code>)</td>
+                <td><p>Name of the ClusterRole bound to all the service accounts of the namespace, for Pod Security Policies.
+No RoleBinding is created when empty.</p>
+<p>Example: <code>psp:privileged</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
+                <td>raft_automatic_bootstrap (<code>bool</code>)</td>
+                <td><p>Form the Raft groups automatically: the first node of this instance bootstraps them, then the other nodes of
+this instance and the nodes of <code>raft_automatic_bootstrap_nodes</code> are added to them one at a time, retrying until
+all of them are members.</p>
+<p>Only meant for automation: enable it only for the first nodes of a cluster, otherwise independent Raft groups
+are created.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>true</code></p>
+<br/>Default value: <code>false</code></td>
+            </tr><tr>
+                <td>raft_automatic_bootstrap_nodes (<code>list(string)</code>)</td>
+                <td><p>Addresses (host:port, no scheme) of the Raft listeners of the nodes of other participants to add to the Raft
+groups with <code>raft_automatic_bootstrap</code>.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>[&quot;0.raft.dss.example.com:2407&quot;, &quot;1.raft.dss.example.com:2407&quot;]</code></p>
+<br/>Default value: <code>[]</code></td>
+            </tr><tr>
+                <td>raft_cluster_id (<code>number</code>)</td>
+                <td><p>Raft cluster ID. Must be identical on all nodes of the pool.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>1</code></p>
+<br/>Default value: <code>1</code></td>
+            </tr><tr>
+                <td>raft_port (<code>number</code>)</td>
+                <td><p>Port of the Raft listener of the nodes of this instance.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>2407</code></p>
+<br/>Default value: <code>2407</code></td>
+            </tr><tr>
+                <td>raft_storage_size (<code>string</code>)</td>
+                <td><p>Size of the persistent volume of each Raft node.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>100Gi</code></p>
+<br/>Default value: <code>"100Gi"</code></td>
+            </tr><tr>
+                <td>raft_tls_secret (<code>string</code>)</td>
+                <td><p>Name of the Kubernetes secret holding the mutual TLS material of the Raft listeners:
+<code>node.raft-&lt;i&gt;.crt</code>/<code>node.raft-&lt;i&gt;.key</code> is the certificate of the pod of ordinal <code>&lt;i&gt;</code> of this instance,
+<code>ca.crt</code> is the PEM bundle of the CAs of every participant of the pool, including its own.</p>
+<p>Only used with the raft datastore.</p>
+<p>Example: <code>dss.raft.certs</code></p>
+<br/>Default value: <code>"dss.raft.certs"</code></td>
+            </tr><tr>
+                <td>schema_manager_enabled (<code>bool</code>)</td>
+                <td><p>Set to false to not deploy the schema manager jobs.
+With Tanka, the schema manager jobs are always deployed when <code>should_init</code> is true.</p>
+<p>Example: <code>true</code></p>
+<br/>Default value: <code>true</code></td>
+            </tr><tr>
+                <td>schema_manager_image (<code>string</code>)</td>
+                <td><p>Image used by the schema manager and evict jobs. When empty, <code>image</code> is used.</p>
+<p>Example: <code>docker.io/interuss/dss:v0.15.0</code></p>
+<br/>Default value: <code>""</code></td>
+            </tr><tr>
                 <td>should_init (<code>bool</code>)</td>
                 <td><p>Set to false if joining an existing pool, true if creating the first DSS instance
 for a pool. When set true, this can initialize the data directories on your cluster,
-and prevent you from joining an existing pool.</p>
-<p>Only used for CockroachDB with Tanka</p>
+and prevent you from joining an existing pool.
+If should_init is true, crdb_external_nodes shall be empty</p>
+<p>Only used for CockroachDB</p>
 <p>Example: <code>true</code></p>
 <br/>Default value: <code>none</code></td>
             </tr><tr>

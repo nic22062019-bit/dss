@@ -1,6 +1,7 @@
 package memstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -10,9 +11,9 @@ import (
 	"github.com/interuss/dss/pkg/memstore/utils"
 	dssmodels "github.com/interuss/dss/pkg/models"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
+	"github.com/interuss/dss/pkg/scd/repos"
 	"github.com/interuss/dss/pkg/timestamp"
 	"github.com/interuss/stacktrace"
-	"github.com/jackc/pgx/v5"
 )
 
 // toModel rebuilds the OperationalIntent model without its UssAvailability,
@@ -33,13 +34,9 @@ func (rec *operationalIntentRecord) toModel() *scdmodels.OperationalIntent {
 		State:          rec.State,
 		OVN:            ovn,
 		PastOVNs:       slices.Clone(rec.PastOVNs),
-		StartTime:      utils.ClonePtr(rec.StartTime),
-		EndTime:        utils.ClonePtr(rec.EndTime),
 		USSBaseURL:     rec.USSBaseURL,
 		SubscriptionID: utils.ClonePtr(rec.SubscriptionID),
-		AltitudeLower:  utils.ClonePtr(rec.AltitudeLower),
-		AltitudeUpper:  utils.ClonePtr(rec.AltitudeUpper),
-		Cells:          slices.Clone(rec.Cells),
+		CellsVolume4D:  rec.CellsVolume4D.Clone(),
 	}
 }
 
@@ -56,7 +53,7 @@ func (r *repo) buildOperationalIntents(ctx context.Context, recs []*operationalI
 
 	for manager := range ussAvailabilities {
 		ussAvailability, err := r.GetUssAvailability(ctx, manager)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, repos.ErrNotFound) {
 			return nil, stacktrace.Propagate(err, "Error getting USS availability of %s", manager)
 		}
 		if ussAvailability != nil {
@@ -98,23 +95,29 @@ func (r *repo) UpsertOperationalIntent(ctx context.Context, operation *scdmodels
 		ussRequestedOVN = operation.OVN.String()
 	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	if err := requireExtentTimes(operation.StartTime, operation.EndTime); err != nil {
+		return nil, err
+	}
+	if operation.AltitudeLo == nil {
+		return nil, stacktrace.NewError("Lower altitude must be provided")
+	}
+	if operation.AltitudeHi == nil {
+		return nil, stacktrace.NewError("Upper altitude must be provided")
+	}
+
+	now := timestamp.MustFromContext(ctx)
 
 	rec := &operationalIntentRecord{
 		ID:              operation.ID,
 		Manager:         operation.Manager,
 		Version:         operation.Version,
 		State:           operation.State,
-		StartTime:       utils.ClonePtr(operation.StartTime),
-		EndTime:         utils.ClonePtr(operation.EndTime),
 		USSBaseURL:      operation.USSBaseURL,
 		SubscriptionID:  utils.ClonePtr(operation.SubscriptionID),
-		AltitudeLower:   utils.ClonePtr(operation.AltitudeLower),
-		AltitudeUpper:   utils.ClonePtr(operation.AltitudeUpper),
-		Cells:           slices.Clone(operation.Cells),
 		USSRequestedOVN: ussRequestedOVN,
 		PastOVNs:        slices.Clone(operation.PastOVNs),
 		UpdatedAt:       now,
+		CellsVolume4D:   operation.Clone(),
 	}
 	r.state.OperationalIntents[operation.ID] = rec
 
@@ -125,41 +128,34 @@ func (r *repo) UpsertOperationalIntent(ctx context.Context, operation *scdmodels
 	return built[0], nil
 }
 
-func (r *repo) SearchOperationalIntents(ctx context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.OperationalIntent, error) {
-	if v4d.SpatialVolume == nil || v4d.SpatialVolume.Footprint == nil {
-		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing geospatial footprint for query")
-	}
-	cells, err := v4d.SpatialVolume.Footprint.CalculateCovering()
-	if err != nil {
-		return nil, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to calculate footprint covering")
-	}
-	if len(cells) == 0 {
+func (r *repo) SearchOperationalIntents(ctx context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.OperationalIntent, error) {
+	if len(cellsVolume.Cells) == 0 {
 		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing cell IDs for query")
 	}
 
-	want := cellSet(cells)
+	want := cellSet(cellsVolume.Cells)
 	var matched []*operationalIntentRecord
 	for _, rec := range r.state.OperationalIntents {
-		if !overlaps(rec.Cells, want) {
+		if !overlaps(rec.CellsVolume4D.Cells, want) {
 			continue
 		}
-		// COALESCE(altitude_upper >= $2, true) with $2 = SpatialVolume.AltitudeLo
-		if rec.AltitudeUpper != nil && v4d.SpatialVolume.AltitudeLo != nil && *rec.AltitudeUpper < *v4d.SpatialVolume.AltitudeLo {
+		// COALESCE(altitude_upper >= $2, true) with $2 = cellsVolume.AltitudeLo
+		if cellsVolume.AltitudeLo != nil && *rec.CellsVolume4D.AltitudeHi < *cellsVolume.AltitudeLo {
 			continue
 		}
-		// COALESCE(altitude_lower <= $3, true) with $3 = SpatialVolume.AltitudeHi
-		if rec.AltitudeLower != nil && v4d.SpatialVolume.AltitudeHi != nil && *rec.AltitudeLower > *v4d.SpatialVolume.AltitudeHi {
+		// COALESCE(altitude_lower <= $3, true) with $3 = cellsVolume.AltitudeHi
+		if cellsVolume.AltitudeHi != nil && *rec.CellsVolume4D.AltitudeLo > *cellsVolume.AltitudeHi {
 			continue
 		}
-		if !overlapsTime(rec.StartTime, rec.EndTime, v4d) {
+		if !overlapsTime(*rec.CellsVolume4D.StartTime, *rec.CellsVolume4D.EndTime, cellsVolume) {
 			continue
 		}
 		matched = append(matched, rec)
-
-		if len(matched) >= dssmodels.MaxResultLimit { // mirror SQL "LIMIT MaxResultLimit"
-			break
-		}
 	}
+	if len(matched) > dssmodels.MaxResultLimit {
+		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "More than %d operational intents match", dssmodels.MaxResultLimit)
+	}
+	slices.SortFunc(matched, func(a, b *operationalIntentRecord) int { return cmp.Compare(a.ID, b.ID) })
 	return r.buildOperationalIntents(ctx, matched)
 }
 
@@ -173,8 +169,12 @@ func (r *repo) GetDependentOperationalIntents(_ context.Context, subscriptionID 
 	return dependentOps, nil
 }
 
-func (r *repo) ListExpiredOperationalIntents(ctx context.Context, threshold time.Time) ([]*scdmodels.OperationalIntent, error) {
-	return r.buildOperationalIntents(ctx, listExpired(r.state.OperationalIntents, threshold, dssmodels.MaxResultLimit))
+func (r *repo) ListExpiredOperationalIntents(ctx context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	return listExpired(r.state.OperationalIntents, threshold), nil
+}
+
+func (r *repo) DeleteExpiredOperationalIntents(_ context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	return deleteExpired(r.state.OperationalIntents, threshold, limit), nil
 }
 
 func (r *repo) CountOperationalIntents(_ context.Context) (int64, error) {

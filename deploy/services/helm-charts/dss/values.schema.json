@@ -7,7 +7,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable CockroachDB. YugabyteDB xor CockroachDB should be enabled (only one at at time, at least one)."
+          "description": "Enable CockroachDB. Exactly one of CockroachDB, YugabyteDB and Raft should be enabled (only one at a time)."
         },
         "image": {
           "type": "object",
@@ -83,7 +83,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable YugabyteDB. YugabyteDB xor CockroachDB should be enabled (only one at at time, at least one)."
+          "description": "Enable YugabyteDB. Exactly one of CockroachDB, YugabyteDB and Raft should be enabled (only one at a time)."
         },
         "gflags": {
           "type": "object",
@@ -151,6 +151,71 @@
       ],
       "additionalItems": true
     },
+    "raft": {
+      "description": "Raft-based datastore related configuration",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable the Raft-based datastore. Exactly one of raft, cockroachdb or yugabyte should be enabled (only one at a time)."
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "endpoint": {
+                "type": "string",
+                "description": "Address (host:port, no scheme) of the node at which the node's Raft listener is reachable by its peers."
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "description": "The DSS nodes (Raft voters) deployed by this release. Do not reorder or insert entries once the pool has been bootstrapped: the pod's persistent volume is bound to its position in the list."
+        },
+        "clusterID": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Raft cluster ID. Must be identical on all nodes of the pool."
+        },
+        "tlsSecret": {
+          "type": "string",
+          "description": "Name of the Secret (in the release namespace) holding the mutual TLS material of the Raft listeners: node.raft-<i>.crt/node.raft-<i>.key is the certificate of the pod of ordinal <i> of this release, ca.crt is the PEM bundle of the CAs of every participant of the pool, including its own."
+        },
+        "automaticBootstrap": {
+          "type": "boolean",
+          "description": "Form the Raft groups automatically: the first node of this release bootstraps them, then the other nodes of this release and the nodes of automaticBootstrapNodes are added to them one at a time, retrying until all of them are members. Only meant for automation: enable it only for the first nodes of a cluster, otherwise independent Raft groups are created."
+        },
+        "automaticBootstrapNodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Addresses (host:port, no scheme) of the Raft listeners of the nodes of other participants to add to the Raft groups with automaticBootstrap."
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "size": {
+              "type": "string",
+              "description": "PVC size for the Raft data."
+            },
+            "storageClass": {
+              "type": "string",
+              "description": "Storage class depending on your cloud provider. Empty for the cluster default."
+            }
+          },
+          "required": [
+            "size"
+          ]
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
     "loadBalancers": {
       "description": "Load balancers configuration",
       "type": "object",
@@ -209,6 +274,25 @@
             ]
           }
         },
+        "raft": {
+          "type": "array",
+          "description": "Load balancers of the Raft nodes deployed by this release: exactly one entry per raft.nodes entry, matched by index (the first entry matches the first node).",
+          "items": {
+            "properties": {
+              "ip": {
+                "description": "Public ip or cloud resource name.",
+                "type": "string"
+              },
+              "subnet": {
+                "description": "Optional: Subnet of the public ip for AWS only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ip"
+            ]
+          }
+        },
         "dssGateway": {
           "type": "object",
           "properties": {
@@ -227,6 +311,10 @@
             "sslPolicy": {
               "description": "For Google only: If provided, this SSL Policy is applied to the DSS Gateway Ingress",
               "type": "string"
+            },
+            "preSharedCert": {
+              "description": "For Google only: If provided, this pre-shared certificate is used by the DSS Gateway Ingress instead of a Google-managed certificate",
+              "type": "string"
             }
           },
           "required": [
@@ -241,6 +329,81 @@
         "image": {
           "type": "string",
           "description": "Image of the DSS. Please note that the usage of the `latest` tag is discouraged to prevent accidental upgrades in case of restart. Example: `docker.io/interuss/dss:v0.15.0`. Official image releases: https://hub.docker.com/r/interuss/dss/tags"
+        },
+        "imagePullSecret": {
+          "type": "string",
+          "description": "Optional: Name of the secret holding the credentials to pull the DSS image. Example: `private-registry-credentials`"
+        },
+        "cpuRequest": {
+          "type": "string",
+          "description": "Kubernetes CPU request of the core-service containers. Not set if empty. Example: `0.5`"
+        },
+        "memoryRequest": {
+          "type": "string",
+          "description": "Kubernetes memory request of the core-service containers. Not set if empty. Example: `2Gi`"
+        },
+        "cpuLimit": {
+          "type": "string",
+          "description": "Kubernetes CPU limit of the core-service containers. Not set if empty. Example: `0.5`"
+        },
+        "memoryLimit": {
+          "type": "string",
+          "description": "Kubernetes memory limit of the core-service containers. Not set if empty. Example: `2Gi`"
+        },
+        "psp": {
+          "description": "Optional: Pod Security Policy RoleBinding granting the ClusterRole `roleRef` to all service accounts of the namespace.",
+          "type": "object",
+          "properties": {
+            "roleBinding": {
+              "type": "boolean"
+            },
+            "roleRef": {
+              "type": "string",
+              "description": "Name of the ClusterRole to bind."
+            }
+          }
+        },
+        "env": {
+          "type": "array",
+          "description": "Additional environment variables of the core-service containers. Example: `[{name: GOGC, value: '80'}]`",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": ["name", "value"]
+          }
+        },
+        "schemaManager": {
+          "description": "Schema manager jobs configuration",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Deploy the schema manager jobs."
+            },
+            "image": {
+              "type": "string",
+              "description": "Optional: Image used by the schema manager and evict jobs. Defaults to `dss.image`."
+            },
+            "desiredRidDbVersion": {
+              "type": "string",
+              "description": "Desired RID DB schema version. When empty, the latest version for the datastore is used. Example: `4.1.0`"
+            },
+            "desiredScdDbVersion": {
+              "type": "string",
+              "description": "Desired SCD DB schema version. When empty, the latest version for the datastore is used. Example: `3.4.1`"
+            },
+            "desiredAuxDbVersion": {
+              "type": "string",
+              "description": "Desired AUX DB schema version. When empty, the latest version for the datastore is used. Example: `1.1.0`"
+            }
+          }
         },
         "conf": {
           "type": "object",
@@ -266,8 +429,15 @@
             "jwksKeyTtl": {
               "type": "string"
             },
+            "enableRid": {
+              "type": "boolean"
+            },
             "enableScd": {
               "type": "boolean"
+            },
+            "dumpRequests": {
+              "type": "boolean",
+              "description": "Log full HTTP request and response. Intended only for debugging and/or development."
             },
             "enableScdGlobalLock": {
               "type": "boolean"
@@ -293,6 +463,10 @@
             "datastoreMaxOpenConns": {
               "type": "integer"
             },
+            "gcpProfServiceName": {
+              "type": "string",
+              "description": "Optional: Service name for the Go profiler."
+            },
             "evict": {
               "description": "Evict jobs configuration",
               "type": "object",
@@ -306,7 +480,7 @@
                     },
                     "schedule": {
                       "type": "string",
-                      "description": "In cron format (https://crontab.guru/)"
+                      "description": "In cron format (https://crontab.guru/). Leave empty to run daily at 2 AM at a minute deterministically derived from the locality."
                     },
                     "ttl": {
                       "type": "string",
@@ -315,6 +489,16 @@
                     "timeout": {
                       "type": "string",
                       "description": "Go duration format (https://pkg.go.dev/time#ParseDuration). Empty to use the command default."
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Maximum number of entities deleted (per type) per run. 0 means unlimited."
+                    },
+                    "batchSize": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Number of entities deleted per batch query (per type) by each run Set to 0 to delete all expired entities in a single query (per type)."
                     },
                     "operationalIntents": {
                       "type": "boolean"
@@ -324,7 +508,7 @@
                     }
                   }
                 },
-                "scd": {
+                "rid": {
                   "description": "RID Related configuration",
                   "type": "object",
                   "properties": {
@@ -333,7 +517,7 @@
                     },
                     "schedule": {
                       "type": "string",
-                      "description": "In cron format (https://crontab.guru/)"
+                      "description": "In cron format (https://crontab.guru/). Leave empty to run hourly at a minute deterministically derived from the locality."
                     },
                     "ttl": {
                       "type": "string",
@@ -342,6 +526,16 @@
                     "timeout": {
                       "type": "string",
                       "description": "Go duration format (https://pkg.go.dev/time#ParseDuration). Empty to use the command default."
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Maximum number of entities deleted (per type) per run. 0 means unlimited."
+                    },
+                    "batchSize": {
+                      "type": "integer",
+                      "minimum": 0,
+                        "description": "Number of entities deleted per batch query (per type) by each run Set to 0 to delete all expired entities in a single query (per type)."
                     },
                     "ISAs": {
                       "type": "boolean"

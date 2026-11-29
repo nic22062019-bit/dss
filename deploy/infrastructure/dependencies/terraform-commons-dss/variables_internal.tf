@@ -23,26 +23,38 @@ variable "kubernetes_api_endpoint" {
 # Hostnames and DNS
 variable "crdb_internal_nodes" {
   type = list(object({
-    dns = string
-    ip  = string
+    expected_dns    = string
+    address         = string
+    loadbalancer_ip = string
   }))
   description = "List of the IP addresses and related dns for the Cockroach DB nodes"
 }
 
 variable "yugabyte_internal_masters_nodes" {
   type = list(object({
-    dns = string
-    ip  = string
+    expected_dns    = string
+    address         = string
+    loadbalancer_ip = string
   }))
   description = "List of the IP addresses and related dns for the Yugabyte DB master nodes"
 }
 
 variable "yugabyte_internal_tservers_nodes" {
   type = list(object({
-    dns = string
-    ip  = string
+    expected_dns    = string
+    address         = string
+    loadbalancer_ip = string
   }))
   description = "List of the IP addresses and related dns for the Yugabyte DB tserver nodes"
+}
+
+variable "raft_internal_nodes" {
+  type = list(object({
+    expected_dns    = string
+    address         = string
+    loadbalancer_ip = string
+  }))
+  description = "List of the IP addresses and related dns for the Raft nodes"
 }
 
 variable "ip_gateway" {
@@ -75,6 +87,12 @@ variable "gateway_cert_name" {
 variable "workload_subnet" {
   type        = string
   description = "Only required for AWS cloud provider. Subnet where the kubernetes worker nodes is deployed. For AWS, provide the name or the id of the workload_subnet"
+  default     = ""
+}
+
+variable "google_preshared_cert" {
+  type        = string
+  description = "Only used by Google cloud provider. Name of the pre-shared certificate used by the DSS Gateway Ingress instead of a Google-managed certificate."
   default     = ""
 }
 

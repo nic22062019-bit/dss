@@ -2,15 +2,16 @@
   cloud_provider: 'google', // Either google, aws or minikube
   namespace: error 'must supply namespace',
   clusterName: error 'must supply cluster name',
-  release: 'config',
   environment: 'dev',
   // Set this field if you don't intend to ever join this instance with others.
   // This disables inter cluster crdb<->crdb access when set to true.
   single_cluster: false,
+  enableRid: true,
   enableScd: false,
   enableScdGlobalLock: false,
   enableTimeBasedNotificationIndex: false,
   enableDssMetrics: false,
+  enableMonitoring: true,
   datastore: 'cockroachdb',
   datastoreMaxOpenConns: 4,
   locality: error 'must supply locality',
@@ -25,6 +26,16 @@
     JoinExisting: [],
     storageClass: 'standard',
     clusterName: '',
+    cache: '25%', // Value of the --cache flag of `cockroach start`
+    maxSqlMemory: '25%', // Value of the --max-sql-memory flag of `cockroach start`
+    // Kubernetes container resources, e.g. '3.5' CPU and '14Gi' memory. Not set if empty.
+    cpuRequest: '',
+    memoryRequest: '',
+    cpuLimit: '',
+    memoryLimit: '',
+    env: {}, // Additional environment variables, e.g. { GOGC: '80', GOMAXPROCS: '2' }
+    enableLivenessProbe: true, // If false, the liveness probe always succeeds
+    enableReadinessProbe: true, // If false, the readiness probe always succeeds
   },
   yugabyte: {
     image: error 'must specify yugabyte db image',
@@ -48,6 +59,19 @@
       zone: error 'must specify placement zone',
     },
   },
+  raft: {
+    // The DSS nodes deployed by this release: {endpoint, ip}
+    nodes: error 'must supply the raft nodes of this instance',
+    clusterID: error 'must supply the raft cluster ID',
+    // Secret with the mutual TLS material of the Raft listeners
+    tlsSecret: error 'must supply the name of the raft mutual TLS secret',
+    automaticBootstrap: false,
+    automaticBootstrapNodes: [],
+    storage: {
+      size: '100Gi',
+      storageClass: '',
+    },
+  },
   PSP: {
     roleRef: '',
     roleBinding: false,
@@ -56,6 +80,7 @@
     ipName: error 'must supply ip name', // For AWS, use the elastic ip allocation id.
     port: 8080,
     image: error 'must specify image',
+    imagePullPolicy: '',
     prof_grpc_name: '',
     pubKeys: [''],
     jwksEndpoint: '',
@@ -67,6 +92,13 @@
     dumpRequests: false,
     certName: if $.cloud_provider == "aws" then error 'must specify certName for AWS cloud provider', # Only used by AWS
     sslPolicy: '', # SSL Policy Name. Only used by Google Cloud.
+    preSharedCert: '', # Pre-shared certificate name. Only used by Google Cloud.
+    // Kubernetes container resources, e.g. '0.5' CPU and '2Gi' memory. Not set if empty.
+    cpuRequest: '',
+    memoryRequest: '',
+    cpuLimit: '',
+    memoryLimit: '',
+    env: {}, // Additional environment variables, e.g. { GOGC: '80', GOMEMLIMIT: '1800MiB' }
   },
   alert: {
     enable: false,
@@ -99,17 +131,21 @@
   evict: {
     scd: {
       enable_cron: false,
-      schedule: "0 2 * * *",
+      schedule: "",
       ttl: "2688h",
       timeout: "",
+      limit: 0,
+      batch_size: 0,
       operational_intents: true,
       subscriptions: true,
     },
     rid: {
       enable_cron: true,
-      schedule: "*/30 * * * *",
+      schedule: "",
       ttl: "30m",
       timeout: "",
+      limit: 0,
+      batch_size: 0,
       ISAs: true,
       subscriptions: true,
     },

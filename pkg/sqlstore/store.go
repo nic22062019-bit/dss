@@ -146,7 +146,7 @@ func Init[R any](ctx context.Context, cfg Config[R], withCheckCron bool) (*Store
 	}
 	if err != nil {
 		db.Pool.Close()
-		if strings.Contains(err.Error(), "connect: connection refused") || strings.Contains(err.Error(), fmt.Sprintf("database \"%s\" does not exist", cfg.DBName)) || strings.Contains(err.Error(), "database has not been bootstrapped with Schema Manager") {
+		if strings.Contains(err.Error(), "connect: connection refused") || strings.Contains(err.Error(), fmt.Sprintf("database \"%s\" does not exist", cfg.DBName)) || strings.Contains(err.Error(), "has not been bootstrapped with Schema Manager") {
 			return nil, stacktrace.PropagateWithCode(err, dsserr.Unavailable, "Failed to create %s store", cfg.DBName)
 		}
 		return nil, stacktrace.Propagate(err, "Failed to create %s store", cfg.DBName)
@@ -232,14 +232,19 @@ func (s *Store[R]) execute(ctx context.Context, repo R, request store.OperationR
 }
 
 func isYugabyteRetryable(err error) bool {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		return pgErr.Code == "40001" || pgErr.Code == "40P01"
 	}
 	return false
 }
 
-func (s *Store[R]) Close() error {
+// Ready always returns true as the store is ready as soon as it is initialized.
+// TODO: implement a health check for the store.
+func (s *Store[R]) Ready() bool {
+	return true
+}
+
+func (s *Store[R]) Shutdown(_ context.Context) error {
 	s.Pool.Close()
 	return nil
 }

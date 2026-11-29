@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -8,6 +9,23 @@ import (
 	"github.com/interuss/stacktrace"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const TimeFormatRFC3339 = "RFC3339"
+
+// TimeFromRest validates the format of a time received through a REST API and parses its value
+func TimeFromRest(value string, format string) (*time.Time, error) {
+	if format != TimeFormatRFC3339 {
+		return nil, stacktrace.NewError("Invalid time format '%v'; expected '%v'", format, TimeFormatRFC3339)
+	}
+	if value == "" {
+		return nil, stacktrace.NewError("Time structure specified, but `value` was missing")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "Error converting time")
+	}
+	return &ts, nil
+}
 
 type (
 	// ID represents a UUID-formatted string.
@@ -133,7 +151,7 @@ func VersionFromTime(t time.Time) *Version {
 }
 
 // Scan implements database/sql's scan interface.
-func (v *Version) Scan(src interface{}) error {
+func (v *Version) Scan(src any) error {
 	if src == nil {
 		return nil
 	}
@@ -174,4 +192,28 @@ func (v *Version) ToTimestamp() *time.Time {
 		return &t
 	}
 	return &v.t
+}
+
+func (v *Version) MarshalJSON() ([]byte, error) {
+	return json.Marshal(v.String())
+}
+
+func (v *Version) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return stacktrace.Propagate(err, "failed to unmarshal version")
+	}
+
+	if s == "" {
+		*v = Version{}
+		return nil
+	}
+
+	parsed, err := VersionFromString(s)
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to parse version")
+	}
+
+	*v = *parsed
+	return nil
 }

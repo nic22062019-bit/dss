@@ -49,42 +49,30 @@ lint: python-lint shell-lint go-lint terraform-lint
 check-hygiene: python-lint hygiene shell-lint go-lint terraform-lint
 
 .PHONY: python-lint
-python-lint: openapi-to-go-server
-	docker run --rm -u "$(USER_GROUP)" --entrypoint uv \
-	    -v "$(CURDIR)/interfaces/openapi-to-go-server:/app/" \
-			interuss/openapi-to-go-server \
-            run ruff check
-	docker run --rm -u "$(USER_GROUP)" --entrypoint uv \
-	    -v "$(CURDIR)/interfaces/openapi-to-go-server:/app/" \
-			interuss/openapi-to-go-server \
-            run ruff format --check
-	docker run --rm -u "$(USER_GROUP)" \
-	    -v "$(CURDIR)/deploy/operations/certificates-management:/app/" \
-			ghcr.io/astral-sh/ruff:0.15.10 \
-            check /app/ --no-cache
-	docker run --rm -u "$(USER_GROUP)" \
-	    -v "$(CURDIR)/deploy/operations/certificates-management:/app/" \
-			ghcr.io/astral-sh/ruff:0.15.10 \
-            format --check /app/ --no-cache
+python-lint:
+	docker run --rm -u "$(USER_GROUP)" --entrypoint uvx \
+	    -e HOME=/tmp \
+	    -v "$(CURDIR):/app" -w /app \
+		ghcr.io/astral-sh/uv:python3.14-alpine \
+		ruff@0.17.1 check
+	docker run --rm -u "$(USER_GROUP)" --entrypoint uvx \
+	    -e HOME=/tmp \
+	    -v "$(CURDIR):/app" -w /app \
+		ghcr.io/astral-sh/uv:python3.14-alpine \
+		ruff@0.17.1 format --check
 
 .PHONY: python-format
-python-format: openapi-to-go-server
-	docker run --rm -u "$(USER_GROUP)" --entrypoint uv \
-	    -v "$(CURDIR)/interfaces/openapi-to-go-server:/app/" \
-			interuss/openapi-to-go-server \
-            run ruff check --fix
-	docker run --rm -u "$(USER_GROUP)" --entrypoint uv \
-	    -v "$(CURDIR)/interfaces/openapi-to-go-server:/app/" \
-			interuss/openapi-to-go-server \
-            run ruff format
-	docker run --rm -u "$(USER_GROUP)" \
-	    -v "$(CURDIR)/deploy/operations/certificates-management:/app/" \
-			ghcr.io/astral-sh/ruff:0.15.10 \
-            check /app/ --fix --no-cache
-	docker run --rm -u "$(USER_GROUP)" \
-	    -v "$(CURDIR)/deploy/operations/certificates-management:/app/" \
-			ghcr.io/astral-sh/ruff:0.15.10 \
-            format /app/ --no-cache
+python-format:
+	docker run --rm -u "$(USER_GROUP)" --entrypoint uvx \
+	    -e HOME=/tmp \
+	    -v "$(CURDIR):/app" -w /app \
+		ghcr.io/astral-sh/uv:python3.14-alpine \
+		ruff@0.17.1 check --fix
+	docker run --rm -u "$(USER_GROUP)" --entrypoint uvx \
+	    -e HOME=/tmp \
+	    -v "$(CURDIR):/app" -w /app \
+		ghcr.io/astral-sh/uv:python3.14-alpine \
+		ruff@0.17.1 format
 
 .PHONY: hygiene
 hygiene:
@@ -96,11 +84,11 @@ shell-lint:
 
 .PHONY: go-lint
 go-lint:
-	echo "===== Checking Go lint (except for *.gen.go files) =====" && docker run --rm -v $(CURDIR):/dss -w /dss golangci/golangci-lint:v2.12.2 golangci-lint run -v
+	echo "===== Checking Go lint (except for *.gen.go files) =====" && docker run --rm -v $(CURDIR):/dss -w /dss golangci/golangci-lint:v2.15.0 golangci-lint run -v
 
 .PHONY: terraform-lint
 terraform-lint:
-	docker run --rm -w /opt/dss -v ./deploy:/opt/dss/deploy -e TF_LOG=TRACE hashicorp/terraform fmt -recursive -check
+	docker run --rm -w /opt/dss -v ./deploy:/opt/dss/deploy -v ./release/infrastructure:/opt/dss/release/infrastructure -e TF_LOG=TRACE hashicorp/terraform fmt -recursive -check
 	./deploy/infrastructure/utils/generate_terraform_variables.sh --lint
 
 # This mirrors the hygiene-tests continuous integration workflow job (.github/workflows/ci.yml)
@@ -116,18 +104,23 @@ openapi-to-go-server:
 
 dss_apis: openapi-to-go-server
 	docker container run -u "$(USER_GROUP)" --rm \
+	    -v "$(CURDIR)/interfaces/admin/admin.yaml:/resources/adminv1.yaml" \
       	-v "$(CURDIR)/interfaces/aux_/aux_.yaml:/resources/auxv1.yaml" \
       	-v "$(CURDIR)/interfaces/astm-utm/Protocol/utm.yaml:/resources/scdv1.yaml" \
       	-v "$(CURDIR)/interfaces/rid/v1/remoteid/augmented.yaml:/resources/ridv1.yaml" \
         -v "$(CURDIR)/interfaces/rid/v2/remoteid/updated.yaml:/resources/ridv2.yaml" \
+        -v "$(CURDIR)/interfaces/automated_testing_interfaces/versioning/versioning.yaml:/resources/versioningv1.yaml" \
 	    -v "$(CURDIR)/:/resources/src" \
 			interuss/openapi-to-go-server \
 		  		--api_import github.com/interuss/dss/pkg/api \
+				--api /resources/adminv1.yaml#group,eviction \
     	      	--api /resources/auxv1.yaml#dss \
     	      	--api /resources/scdv1.yaml#dss \
 				--api /resources/ridv1.yaml#dss \
               	--api /resources/ridv2.yaml#dss@ridv2/rid/v2 \
-    	      	--api_folder /resources/src/pkg/api
+              	--api /resources/versioningv1.yaml \
+    	      	--client adminv1 \
+	      	    --api_folder /resources/src/pkg/api
 
 example_apis: openapi-to-go-server
 	$(CURDIR)/interfaces/openapi-to-go-server/generate_example.sh
@@ -140,6 +133,27 @@ dummy_oauth_api: openapi-to-go-server
 			--api_import github.com/interuss/dss/cmds/dummy-oauth/api \
 			--api /resources/dummy-oauth.yaml \
 			--api_folder /resources/output/api
+# ---
+
+# --- Targets to autogenerate Go code for Protocol Buffers definitions ---
+PROTO_FILES := $(shell find interfaces/raft -name '*.proto')
+
+.PHONY: protos
+protos: protoc-go
+	docker container run -u "$(USER_GROUP)" --rm \
+		-v "$(CURDIR):/dss" -w /dss \
+		interuss/dss-protoc-go \
+			-I interfaces/raft \
+			--go_out=. --go_opt=module=github.com/interuss/dss \
+			$(PROTO_FILES)
+
+# The Go version and protoc-gen-go must match the go and google.golang.org/protobuf versions in go.mod.
+# TODO: pass the Go version the same way to the other Docker images building Go code to keep them in sync with go.mod.
+protoc-go:
+	docker image build \
+		--build-arg GO_VERSION=$$(go list -m -f '{{.GoVersion}}') \
+		--build-arg PROTOC_GEN_GO_VERSION=$$(go list -m -f '{{.Version}}' google.golang.org/protobuf) \
+		-t interuss/dss-protoc-go ./build/protoc-go
 # ---
 
 .PHONY: check-dss
@@ -157,7 +171,6 @@ test-go-units-crdb: cleanup-test-go-units-crdb
 	go run ./cmds/db-manager/main.go migrate --schemas_dir ./build/db_schemas/scd --db_version latest --datastore_host localhost
 	go run ./cmds/db-manager/main.go migrate --schemas_dir ./build/db_schemas/aux_ --db_version latest --datastore_host localhost
 	go test -cover -count=1 -v ./pkg/rid/store/sqlstore --datastore_host localhost --datastore_port 26257 --datastore_ssl_mode disable --datastore_user root -test.gocoverdir=$(COVERDATA_DIR)
-	go test -cover -count=1 -v ./pkg/rid/application --datastore_host localhost --datastore_port 26257 --datastore_ssl_mode disable --datastore_user root -test.gocoverdir=$(COVERDATA_DIR)
 	go test -cover -count=1 -v ./pkg/scd/store/sqlstore --datastore_host localhost --datastore_port 26257 --datastore_ssl_mode disable --datastore_user root -test.gocoverdir=$(COVERDATA_DIR)
 	go test -cover -count=1 -v ./pkg/aux_/store/sqlstore --datastore_host localhost --datastore_port 26257 --datastore_ssl_mode disable --datastore_user root -test.gocoverdir=$(COVERDATA_DIR)
 	@docker stop dss-crdb-for-testing > /dev/null
@@ -167,6 +180,8 @@ test-go-units-crdb: cleanup-test-go-units-crdb
 cleanup-test-go-units-crdb:
 	@docker stop dss-crdb-for-testing > /dev/null 2>&1 || true
 	@docker rm dss-crdb-for-testing > /dev/null 2>&1 || true
+
+LOCAL_RUN_SCRIPT ?= build/dev/run_locally.sh
 
 .PHONY: build-dss
 build-dss:
@@ -183,7 +198,7 @@ restart-all: build-dss down-locally start-locally
 .PHONY: start-locally
 start-locally:
 	@test ${COMPOSE_PROFILES} || echo "\033[0;96mTo start Yugabyte datastore, set the docker compose profile to with-yugabyte. Example using env variable: export COMPOSE_PROFILES=with-yugabyte\033[0m"
-	build/dev/run_locally.sh up -d
+	$(LOCAL_RUN_SCRIPT) up -d
 
 .PHONY: probe-locally
 probe-locally:
@@ -235,11 +250,11 @@ collect-coverage:
 
 .PHONY: stop-locally
 stop-locally:
-	build/dev/run_locally.sh stop
+	$(LOCAL_RUN_SCRIPT) stop
 
 .PHONY: down-locally
 down-locally:
-	build/dev/run_locally.sh down
+	$(LOCAL_RUN_SCRIPT) down
 
 # This mirrors the dss-tests continuous integration workflow job (.github/workflows/ci.yml)
 .PHONY: dss-tests
@@ -254,11 +269,21 @@ evaluate-tanka:
 .PHONY: presubmit
 presubmit: hygiene-tests dss-tests
 
+# Build documentation
+.PHONY: build-docs
+build-docs:
+	docker build -f Dockerfile.docs . -t dss-docs
+
 # Serve documentation locally
 .PHONY: local-doc
-local-doc:
-	docker build -f Dockerfile.docs . -t dss-docs
+local-doc: build-docs
 	docker run --rm -it -p 8888:8000 -v $(CURDIR):/app/:ro dss-docs
+
+# Build the documentation the way it is published, failing on any warning
+# (broken links or anchors, missing pages).
+.PHONY: check-docs
+check-docs: build-docs
+	docker run --rm -v $(CURDIR):/app/:ro dss-docs mkdocs build --strict --site-dir /tmp/site
 
 # Generation of documentation's assets
 SOURCES_GV = $(wildcard docs/assets/*.gv)

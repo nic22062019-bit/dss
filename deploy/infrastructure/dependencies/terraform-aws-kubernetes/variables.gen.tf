@@ -67,6 +67,51 @@ variable "aws_create_storage_class" {
 }
 
 
+variable "aws_enable_node_auto_repair" {
+  type        = bool
+  description = <<-EOT
+  Enable EKS node auto repair on the managed node group.
+
+  When enabled, EKS monitors the health of the worker nodes and automatically replaces nodes
+  which become unhealthy (for instance, nodes stuck in `NotReady`).
+  This is particularly important for datastores, since a datastore pod cannot be rescheduled on
+  another node already hosting a datastore pod.
+  Nodes are repaired one at a time so that a majority of the datastore nodes stays available.
+
+  This matches the default behavior of GKE node pools, where auto repair is enabled by default
+  (see https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair).
+
+  See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.
+
+  Example: `true`
+  EOT
+
+  default = true
+}
+
+
+variable "aws_enable_node_monitoring_agent" {
+  type        = bool
+  description = <<-EOT
+  Install the EKS node monitoring agent add-on (`eks-node-monitoring-agent`).
+
+  The agent runs on every worker node and reports additional node health conditions
+  (container runtime, kernel, networking, storage). When EKS node auto repair is enabled
+  on the node group, it uses them to detect and replace unhealthy nodes beyond the standard
+  `Ready` condition.
+
+  The agent runs as a privileged DaemonSet with the `NET_ADMIN` capability, so it is
+  disabled by default. Review it against your security requirements before enabling it.
+
+  See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.
+
+  Example: `true`
+  EOT
+
+  default = false
+}
+
+
 variable "app_hostname" {
   type        = string
   description = <<-EOT
@@ -81,7 +126,7 @@ variable "db_hostname_suffix" {
   description = <<-EOT
   The domain name suffix shared by all of your databases nodes.
   For instance, if your database nodes were addressable at 0.db.example.com,
-  1.db.example.com and 2.db.example.com (CockroachDB) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
+  1.db.example.com and 2.db.example.com (CockroachDB, Raft) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
   Example: db.example.com
   EOT
 }
@@ -92,12 +137,12 @@ variable "datastore_type" {
   description = <<-EOT
   Type of datastore used
 
-  Supported technologies: cockroachdb, yugabyte
+  Supported technologies: cockroachdb, yugabyte, raft
   EOT
 
   validation {
-    condition     = contains(["cockroachdb", "yugabyte"], var.datastore_type)
-    error_message = "Supported technologies: cockroachdb, yugabyte"
+    condition     = contains(["cockroachdb", "yugabyte", "raft"], var.datastore_type)
+    error_message = "Supported technologies: cockroachdb, yugabyte, raft"
   }
 
   default = "cockroachdb"
@@ -114,8 +159,8 @@ variable "node_count" {
   EOT
 
   validation {
-    condition     = (var.datastore_type == "cockroachdb" && contains([1, 3], var.node_count)) || (var.datastore_type == "yugabyte" && var.node_count > 0)
-    error_message = "Currently, only 1 node or 3 nodes deployments are supported for CockroachDB. If you use Yugabyte, you need to have at least one node."
+    condition     = (var.datastore_type == "cockroachdb" && contains([1, 3], var.node_count)) || (contains(["yugabyte", "raft"], var.datastore_type) && var.node_count > 0)
+    error_message = "Currently, only 1 node or 3 nodes deployments are supported for CockroachDB. If you use Yugabyte or Raft, you need to have at least one node."
   }
 }
 
@@ -148,12 +193,12 @@ variable "kubernetes_version" {
   description = <<-EOT
   Desired version of the Kubernetes cluster control plane and nodes.
 
-  Supported versions: 1.28 to 1.35
+  Supported versions: 1.28 to 1.36
   EOT
 
   validation {
-    condition     = contains(["1.28", "1.29", "1.30", "1.31", "1.32", "1.33", "1.34", "1.35"], var.kubernetes_version)
-    error_message = "Supported versions: 1.28 to 1.35"
+    condition     = contains(["1.28", "1.29", "1.30", "1.31", "1.32", "1.33", "1.34", "1.35", "1.36"], var.kubernetes_version)
+    error_message = "Supported versions: 1.28 to 1.36"
   }
 }
 

@@ -27,15 +27,11 @@ type Subscription struct {
 	Version                     OVN
 	NotificationIndex           int
 	Manager                     dssmodels.Manager
-	StartTime                   *time.Time
-	EndTime                     *time.Time
-	AltitudeHi                  *float32
-	AltitudeLo                  *float32
 	USSBaseURL                  string
 	NotifyForOperationalIntents bool
 	NotifyForConstraints        bool
 	ImplicitSubscription        bool
-	Cells                       s2.CellUnion
+	*dssmodels.CellsVolume4D
 }
 
 // ToRest converts the Subscription to its SCD v1 REST model API format
@@ -53,14 +49,13 @@ func (s *Subscription) ToRest(dependentOperationalIntents []dssmodels.ID) (*rest
 	if s.StartTime != nil {
 		result.TimeStart = &restapi.Time{
 			Value:  s.StartTime.Format(time.RFC3339Nano),
-			Format: TimeFormatRFC3339,
+			Format: dssmodels.TimeFormatRFC3339,
 		}
 	}
-
 	if s.EndTime != nil {
 		result.TimeEnd = &restapi.Time{
 			Value:  s.EndTime.Format(time.RFC3339Nano),
-			Format: TimeFormatRFC3339,
+			Format: dssmodels.TimeFormatRFC3339,
 		}
 	}
 
@@ -145,7 +140,8 @@ func (s *Subscription) ValidateDependentOp(operationalIntent *OperationalIntent)
 		return stacktrace.NewError("Subscription does not cover dependent operation 2d area, %s", operationalIntent.ID)
 	}
 	// validate altitudes
-	if *operationalIntent.AltitudeLower < *s.AltitudeLo || *operationalIntent.AltitudeUpper > *s.AltitudeHi {
+	if (s.AltitudeLo != nil && *operationalIntent.AltitudeLo < *s.AltitudeLo) ||
+		(s.AltitudeHi != nil && *operationalIntent.AltitudeHi > *s.AltitudeHi) {
 		return stacktrace.NewError("Subscription does not cover dependent operation altitude, %s", operationalIntent.ID)
 	}
 	// validate time range

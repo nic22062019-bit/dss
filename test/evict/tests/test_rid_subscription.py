@@ -1,7 +1,7 @@
-import sys
-from datetime import datetime, timedelta, UTC
-import time
 import logging
+import sys
+import time
+from datetime import UTC, datetime, timedelta
 
 from evict_helper import EvictHelper
 from query_helper import QueryHelper
@@ -40,31 +40,27 @@ def test_rid_subscription(qh: QueryHelper, eh: EvictHelper):
     _ = sys.stdout.flush()
     time.sleep(3)
 
-    logger.debug("Evicting subscriptions older than 1s in dry mode")
-    eh.evict_rid_subscriptions("1s", delete=False)
+    if eh.supports_dry_run:
+        logger.debug("Evicting subscriptions older than 1s in dry mode")
+        eh.evict_rid_subscriptions("1s", delete=False)
 
-    logger.debug("Check that subscription still exists")
-    if not qh.get_rid_subscription(sub_id):
-        logger.error(
-            "❌ Test subscription shall still be present since delete was set to false"
-        )
-        sys.exit(1)
+        logger.debug("Check that subscription still exists")
+        if not qh.get_rid_subscription(sub_id):
+            logger.error(
+                "❌ Test subscription shall still be present since delete was set to false"
+            )
+            sys.exit(1)
 
-    logger.debug("Evicting ISAs older than 1s")
-    eh.evict_rid_ISAs("1s", delete=True)
+    if eh.selects_entity_types:
+        logger.debug("Evicting ISAs older than 1s")
+        eh.evict_rid_ISAs("1s", delete=True)
 
-    logger.debug("Check that subscription still exists")
-    if not qh.get_rid_subscription(sub_id):
-        logger.error("❌ Test subscription shall still be present since we evicted ISA")
-        sys.exit(1)
-
-    logger.debug("Evicting subscriptions older than 1s on another locality")
-    eh.evict_rid_subscriptions("1s", delete=True, locality="somethingelse")
-    if not qh.get_rid_subscription(sub_id):
-        logger.error(
-            "❌ Test subscription shall still be present since we used another locality"
-        )
-        sys.exit(1)
+        logger.debug("Check that subscription still exists")
+        if not qh.get_rid_subscription(sub_id):
+            logger.error(
+                "❌ Test subscription shall still be present since we evicted ISA"
+            )
+            sys.exit(1)
 
     logger.debug("Evicting subscriptions older than 1s")
     eh.evict_rid_subscriptions("1s", delete=True)

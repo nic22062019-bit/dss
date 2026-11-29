@@ -9,8 +9,11 @@ import (
 	dsserr "github.com/interuss/dss/pkg/errors"
 	"github.com/interuss/dss/pkg/geo"
 	dssmodels "github.com/interuss/dss/pkg/models"
-	ridmodels "github.com/interuss/dss/pkg/rid/models"
 	apiv2 "github.com/interuss/dss/pkg/rid/models/api/v2"
+	"github.com/interuss/dss/pkg/rid/operations"
+	"github.com/interuss/dss/pkg/rid/repos"
+	"github.com/interuss/dss/pkg/store"
+	"github.com/interuss/dss/pkg/timestamp"
 	"github.com/interuss/stacktrace"
 	"github.com/pkg/errors"
 )
@@ -25,10 +28,15 @@ func (s *Server) GetIdentificationServiceArea(ctx context.Context, req *restapi.
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
 
-	isa, err := s.App.GetISA(ctx, id)
+	repo, err := s.Store.Interact(ctx)
 	if err != nil {
 		return restapi.GetIdentificationServiceAreaResponseSet{Response500: &api.InternalServerErrorBody{
-			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Could not get ISA from application layer"))}}
+			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Unable to interact with store"))}}
+	}
+	isa, err := repo.GetISA(ctx, id, false)
+	if err != nil {
+		return restapi.GetIdentificationServiceAreaResponseSet{Response500: &api.InternalServerErrorBody{
+			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Could not get ISA"))}}
 	}
 	if isa == nil {
 		return restapi.GetIdentificationServiceAreaResponseSet{Response404: &restapi.ErrorResponse{
@@ -43,7 +51,7 @@ func (s *Server) CreateIdentificationServiceArea(ctx context.Context, req *resta
 ) restapi.CreateIdentificationServiceAreaResponseSet {
 
 	if req.Auth.ClientID == nil {
-		return restapi.CreateIdentificationServiceAreaResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.CreateIdentificationServiceAreaResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 	if req.BodyParseError != nil {
@@ -66,27 +74,14 @@ func (s *Server) CreateIdentificationServiceArea(ctx context.Context, req *resta
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
 
-	if !s.AllowHTTPBaseUrls {
-		err = ridmodels.ValidateURL(string(req.Body.UssBaseUrl))
-		if err != nil {
-			return restapi.CreateIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
-				Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to validate base URL"))}}
-		}
-	}
-
-	isa := &ridmodels.IdentificationServiceArea{
-		ID:     id,
-		URL:    string(req.Body.UssBaseUrl),
-		Owner:  dssmodels.Owner(*req.Auth.ClientID),
-		Writer: s.Locality,
-	}
-
-	if err := isa.SetExtents(extents); err != nil {
+	url := string(req.Body.UssBaseUrl)
+	payload, err := operations.NewInsertISAPayload(id, dssmodels.Owner(*req.Auth.ClientID), url, s.Locality, extents, s.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.CreateIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
-			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid extents"))}}
+			Message: dsserr.Handle(ctx, err)}}
 	}
 
-	insertedISA, subscribers, err := s.App.InsertISA(ctx, isa)
+	result, err := store.TransactWithResult[repos.Repository, *operations.ISAResult](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not insert ISA")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
@@ -101,10 +96,10 @@ func (s *Server) CreateIdentificationServiceArea(ctx context.Context, req *resta
 		}
 	}
 
-	apiSubscribers := apiv2.MakeSubscribersToNotify(subscribers)
+	apiSubscribers := apiv2.MakeSubscribersToNotify(result.Subscriptions)
 
 	return restapi.CreateIdentificationServiceAreaResponseSet{Response200: &restapi.PutIdentificationServiceAreaResponse{
-		ServiceArea: *apiv2.ToIdentificationServiceArea(insertedISA),
+		ServiceArea: *apiv2.ToIdentificationServiceArea(result.ISA),
 		Subscribers: &apiSubscribers,
 	}}
 }
@@ -120,7 +115,7 @@ func (s *Server) UpdateIdentificationServiceArea(ctx context.Context, req *resta
 	}
 
 	if req.Auth.ClientID == nil {
-		return restapi.UpdateIdentificationServiceAreaResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.UpdateIdentificationServiceAreaResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 	// TODO: put the validation logic in the models layer
@@ -132,6 +127,7 @@ func (s *Server) UpdateIdentificationServiceArea(ctx context.Context, req *resta
 		return restapi.UpdateIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing required USS base URL"))}}
 	}
+
 	extents, err := apiv2.FromVolume4D(&req.Body.Extents)
 	if err != nil {
 		return restapi.UpdateIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
@@ -143,26 +139,19 @@ func (s *Server) UpdateIdentificationServiceArea(ctx context.Context, req *resta
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
 
-	isa := &ridmodels.IdentificationServiceArea{
-		ID:      id,
-		URL:     string(req.Body.UssBaseUrl),
-		Owner:   dssmodels.Owner(*req.Auth.ClientID),
-		Version: version,
-		Writer:  s.Locality,
-	}
-
-	if err := isa.SetExtents(extents); err != nil {
+	payload, err := operations.NewUpdateISAPayload(id, dssmodels.Owner(*req.Auth.ClientID), string(req.Body.UssBaseUrl), s.Locality, version, extents, s.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.UpdateIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
-			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid extents"))}}
+			Message: dsserr.Handle(ctx, err)}}
 	}
 
-	insertedISA, subscribers, err := s.App.UpdateISA(ctx, isa)
+	result, err := store.TransactWithResult[repos.Repository, *operations.ISAResult](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not update ISA")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.UpdateIdentificationServiceAreaResponseSet{Response403: errResp}
+			return restapi.UpdateIdentificationServiceAreaResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.UpdateIdentificationServiceAreaResponseSet{Response409: errResp}
 		case dsserr.BadRequest, dsserr.NotFound:
@@ -173,10 +162,10 @@ func (s *Server) UpdateIdentificationServiceArea(ctx context.Context, req *resta
 		}
 	}
 
-	apiSubscribers := apiv2.MakeSubscribersToNotify(subscribers)
+	apiSubscribers := apiv2.MakeSubscribersToNotify(result.Subscriptions)
 
 	return restapi.UpdateIdentificationServiceAreaResponseSet{Response200: &restapi.PutIdentificationServiceAreaResponse{
-		ServiceArea: *apiv2.ToIdentificationServiceArea(insertedISA),
+		ServiceArea: *apiv2.ToIdentificationServiceArea(result.ISA),
 		Subscribers: &apiSubscribers,
 	}}
 }
@@ -186,7 +175,7 @@ func (s *Server) DeleteIdentificationServiceArea(ctx context.Context, req *resta
 ) restapi.DeleteIdentificationServiceAreaResponseSet {
 
 	if req.Auth.ClientID == nil {
-		return restapi.DeleteIdentificationServiceAreaResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.DeleteIdentificationServiceAreaResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 
@@ -200,13 +189,16 @@ func (s *Server) DeleteIdentificationServiceArea(ctx context.Context, req *resta
 		return restapi.DeleteIdentificationServiceAreaResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
-	isa, subscribers, err := s.App.DeleteISA(ctx, id, dssmodels.Owner(*req.Auth.ClientID), version)
+
+	payload := operations.NewDeleteISAPayload(id, dssmodels.Owner(*req.Auth.ClientID), version)
+
+	result, err := store.TransactWithResult[repos.Repository, *operations.ISAResult](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not delete ISA")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.DeleteIdentificationServiceAreaResponseSet{Response403: errResp}
+			return restapi.DeleteIdentificationServiceAreaResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.DeleteIdentificationServiceAreaResponseSet{Response409: errResp}
 		case dsserr.NotFound:
@@ -217,10 +209,10 @@ func (s *Server) DeleteIdentificationServiceArea(ctx context.Context, req *resta
 		}
 	}
 
-	apiSubscribers := apiv2.MakeSubscribersToNotify(subscribers)
+	apiSubscribers := apiv2.MakeSubscribersToNotify(result.Subscriptions)
 
 	return restapi.DeleteIdentificationServiceAreaResponseSet{Response200: &restapi.DeleteIdentificationServiceAreaResponse{
-		ServiceArea: *apiv2.ToIdentificationServiceArea(isa),
+		ServiceArea: *apiv2.ToIdentificationServiceArea(result.ISA),
 		Subscribers: &apiSubscribers,
 	}}
 }
@@ -270,7 +262,13 @@ func (s *Server) SearchIdentificationServiceAreas(ctx context.Context, req *rest
 		latest = &ts
 	}
 
-	isas, err := s.App.SearchISAs(ctx, cu, earliest, latest)
+	repo, err := s.Store.Interact(ctx)
+	if err != nil {
+		return restapi.SearchIdentificationServiceAreasResponseSet{Response500: &api.InternalServerErrorBody{
+			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Unable to interact with store"))}}
+	}
+	earliestOrNow := timestamp.NotBeforeNow(timestamp.MustFromContext(ctx), earliest)
+	isas, err := repo.SearchISAs(ctx, cu, &earliestOrNow, latest)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Unable to search ISAs")
 		if stacktrace.GetCode(err) == dsserr.BadRequest {

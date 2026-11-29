@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://squidfunk.github.io/mkdocs-material/schema.json
 
-site_name: DSS Deployment User Documentation
+site_name: DSS User Documentation
 site_url: https://interuss.github.io/dss/
 repo_url: https://github.com/interuss/dss
 repo_name: interuss/dss
@@ -11,6 +11,13 @@ extra:
     - icon: fontawesome/brands/github
       link: https://github.com/interuss
 docs_dir: docs
+# Fail `mkdocs build --strict` on broken internal links and anchors
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
 edit_uri: edit/master/docs/
 theme:
   name: material
@@ -49,6 +56,9 @@ theme:
     # https://squidfunk.github.io/mkdocs-material/reference/content-tabs/#anchor-links--or-even-me
     - content.tabs.link
 
+    # https://squidfunk.github.io/mkdocs-material/reference/code-blocks/#code-copy-button
+    - content.code.copy # adds copy button to code blocks
+
     # https://squidfunk.github.io/mkdocs-material/reference/admonitions/
     - admonition
     - pymdownx.details
@@ -60,6 +70,9 @@ plugins:
   - git-revision-date-localized: # displays last update date
       fallback_to_build_date: true
   - glightbox
+
+hooks:
+  - mkdocs_hooks.py
 
 markdown_extensions:
   # https://squidfunk.github.io/mkdocs-material/reference/admonitions/
@@ -106,3 +119,7 @@ markdown_extensions:
 
 extra_javascript:
   - assets/checkbox.js
+  - assets/copy-inline-code.js
+
+extra_css:
+  - assets/copy-inline-code.css

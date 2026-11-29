@@ -1,16 +1,17 @@
 package memstore
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
-	"github.com/interuss/dss/pkg/memstore/utils"
+	dsserr "github.com/interuss/dss/pkg/errors"
 	dssmodels "github.com/interuss/dss/pkg/models"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
+	"github.com/interuss/dss/pkg/scd/repos"
 	dsssql "github.com/interuss/dss/pkg/sql"
 	"github.com/interuss/dss/pkg/timestamp"
 	"github.com/interuss/stacktrace"
-	"github.com/jackc/pgx/v5"
 )
 
 func (rec *constraintRecord) toModel() *scdmodels.Constraint {
@@ -19,37 +20,35 @@ func (rec *constraintRecord) toModel() *scdmodels.Constraint {
 		Manager:       rec.Manager,
 		Version:       rec.Version,
 		OVN:           scdmodels.NewOVNFromTime(rec.UpdatedAt, rec.ID.String()),
-		StartTime:     utils.ClonePtr(rec.StartTime),
-		EndTime:       utils.ClonePtr(rec.EndTime),
 		USSBaseURL:    rec.USSBaseURL,
-		AltitudeLower: utils.ClonePtr(rec.AltitudeLower),
-		AltitudeUpper: utils.ClonePtr(rec.AltitudeUpper),
-		Cells:         slices.Clone(rec.Cells),
+		CellsVolume4D: rec.Volume.Clone(),
 	}
 }
 
-func (r *repo) SearchConstraints(_ context.Context, v4d *dssmodels.Volume4D) ([]*scdmodels.Constraint, error) {
-	want, err := coveringSet(v4d)
-	if err != nil {
-		return nil, err
-	}
+func (r *repo) SearchConstraints(_ context.Context, cellsVolume *dssmodels.CellsVolume4D) ([]*scdmodels.Constraint, error) {
+	want := cellSet(cellsVolume.Cells)
 	if len(want) == 0 {
 		return []*scdmodels.Constraint{}, nil
 	}
 
-	var out []*scdmodels.Constraint
+	var matched []*constraintRecord
 	for _, rec := range r.state.Constraints {
-		if !overlaps(rec.Cells, want) {
+		if !overlaps(rec.Volume.Cells, want) {
 			continue
 		}
-		if !overlapsTime(rec.StartTime, rec.EndTime, v4d) {
+		if !overlapsTime(*rec.Volume.StartTime, *rec.Volume.EndTime, cellsVolume) {
 			continue
 		}
-		out = append(out, rec.toModel())
+		matched = append(matched, rec)
+	}
+	if len(matched) > dssmodels.MaxResultLimit {
+		return nil, stacktrace.NewErrorWithCode(dsserr.BadRequest, "More than %d constraints match", dssmodels.MaxResultLimit)
+	}
+	slices.SortFunc(matched, func(a, b *constraintRecord) int { return cmp.Compare(a.ID, b.ID) })
 
-		if len(out) >= dssmodels.MaxResultLimit { // mirror SQL "LIMIT MaxResultLimit"
-			break
-		}
+	var out []*scdmodels.Constraint
+	for _, rec := range matched {
+		out = append(out, rec.toModel())
 	}
 	return out, nil
 }
@@ -57,7 +56,7 @@ func (r *repo) SearchConstraints(_ context.Context, v4d *dssmodels.Volume4D) ([]
 func (r *repo) GetConstraint(_ context.Context, id dssmodels.ID) (*scdmodels.Constraint, error) {
 	rec, ok := r.state.Constraints[id]
 	if !ok {
-		return nil, pgx.ErrNoRows // TODO: #1608
+		return nil, repos.ErrNotFound
 	}
 	return rec.toModel(), nil
 }
@@ -66,20 +65,19 @@ func (r *repo) UpsertConstraint(ctx context.Context, s *scdmodels.Constraint) (*
 	if _, err := dsssql.CellUnionToCellIdsWithValidation(s.Cells); err != nil {
 		return nil, stacktrace.Propagate(err, "Failed to convert array to jackc/pgtype")
 	}
+	if err := requireExtentTimes(s.StartTime, s.EndTime); err != nil {
+		return nil, err
+	}
 
-	now := timestamp.MustGetRequestTimestamp(ctx)
+	now := timestamp.MustFromContext(ctx)
 
 	rec := &constraintRecord{
-		ID:            s.ID,
-		Manager:       s.Manager,
-		Version:       s.Version,
-		StartTime:     utils.ClonePtr(s.StartTime),
-		EndTime:       utils.ClonePtr(s.EndTime),
-		USSBaseURL:    s.USSBaseURL,
-		AltitudeLower: utils.ClonePtr(s.AltitudeLower),
-		AltitudeUpper: utils.ClonePtr(s.AltitudeUpper),
-		Cells:         slices.Clone(s.Cells),
-		UpdatedAt:     now,
+		ID:         s.ID,
+		Manager:    s.Manager,
+		Version:    s.Version,
+		USSBaseURL: s.USSBaseURL,
+		Volume:     s.Clone(),
+		UpdatedAt:  now,
 	}
 	r.state.Constraints[s.ID] = rec
 	return rec.toModel(), nil
@@ -87,7 +85,7 @@ func (r *repo) UpsertConstraint(ctx context.Context, s *scdmodels.Constraint) (*
 
 func (r *repo) DeleteConstraint(_ context.Context, id dssmodels.ID) error {
 	if _, ok := r.state.Constraints[id]; !ok {
-		return pgx.ErrNoRows // TODO: #1608
+		return repos.ErrNotFound
 	}
 	delete(r.state.Constraints, id)
 	return nil

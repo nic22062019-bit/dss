@@ -3,7 +3,6 @@ package models
 import (
 	"time"
 
-	"github.com/golang/geo/s2"
 	dsserr "github.com/interuss/dss/pkg/errors"
 	"github.com/interuss/dss/pkg/geo"
 	dssmodels "github.com/interuss/dss/pkg/models"
@@ -12,16 +11,12 @@ import (
 
 // IdentificationServiceArea represents a USS ISA over a given 4D volume.
 type IdentificationServiceArea struct {
-	ID         dssmodels.ID
-	URL        string
-	Owner      dssmodels.Owner
-	Cells      s2.CellUnion
-	StartTime  *time.Time
-	EndTime    *time.Time
-	Version    *dssmodels.Version
-	AltitudeHi *float32
-	AltitudeLo *float32
-	Writer     string
+	ID      dssmodels.ID
+	URL     string
+	Owner   dssmodels.Owner
+	Version *dssmodels.Version
+	Writer  string
+	*dssmodels.CellsVolume4D
 }
 
 // SetCells is a convenience function that accepts an int64 array and converts
@@ -31,24 +26,6 @@ type IdentificationServiceArea struct {
 // driver.
 func (i *IdentificationServiceArea) SetCells(cids []int64) {
 	i.Cells = geo.CellUnionFromInt64(cids)
-}
-
-// SetExtents performs some data validation and sets the 4D volume on the
-// IdentificationServiceArea.
-func (i *IdentificationServiceArea) SetExtents(extents *dssmodels.Volume4D) error {
-	var err error
-	if extents == nil {
-		return nil
-	}
-	i.StartTime = extents.StartTime
-	i.EndTime = extents.EndTime
-	i.AltitudeHi = extents.SpatialVolume.AltitudeHi
-	i.AltitudeLo = extents.SpatialVolume.AltitudeLo
-	i.Cells, err = extents.SpatialVolume.Footprint.CalculateCovering()
-	if err != nil {
-		return stacktrace.Propagate(err, "Error calculating covering for ISA")
-	}
-	return nil
 }
 
 // AdjustTimeRange adjusts the time range to the max allowed ranges on a

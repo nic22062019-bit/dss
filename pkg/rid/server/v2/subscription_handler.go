@@ -10,6 +10,7 @@ import (
 	dssmodels "github.com/interuss/dss/pkg/models"
 	ridmodels "github.com/interuss/dss/pkg/rid/models"
 	apiv2 "github.com/interuss/dss/pkg/rid/models/api/v2"
+	"github.com/interuss/dss/pkg/rid/operations"
 	"github.com/interuss/dss/pkg/rid/repos"
 	store "github.com/interuss/dss/pkg/store"
 	"github.com/interuss/stacktrace"
@@ -21,17 +22,29 @@ func (s *Server) DeleteSubscription(ctx context.Context, req *restapi.DeleteSubs
 ) restapi.DeleteSubscriptionResponseSet {
 
 	if req.Auth.ClientID == nil {
-		return restapi.DeleteSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.DeleteSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
+	id, err := dssmodels.IDFromString(string(req.Id))
+	if err != nil {
+		return restapi.DeleteSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
+			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
+	}
+	version, err := dssmodels.VersionFromString(req.Version)
+	if err != nil {
+		return restapi.DeleteSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
+			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid version"))}}
+	}
 
-	subscription, err := store.TransactWithResult[repos.Repository, *ridmodels.Subscription](ctx, s.Store, req)
+	payload := operations.NewDeleteSubscriptionPayload(id, dssmodels.Owner(*req.Auth.ClientID), version)
+
+	subscription, err := store.TransactWithResult[repos.Repository, *ridmodels.Subscription](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not delete Subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.DeleteSubscriptionResponseSet{Response403: errResp}
+			return restapi.DeleteSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.DeleteSubscriptionResponseSet{Response409: errResp}
 		case dsserr.NotFound:
@@ -54,7 +67,7 @@ func (s *Server) SearchSubscriptions(ctx context.Context, req *restapi.SearchSub
 ) restapi.SearchSubscriptionsResponseSet {
 
 	if req.Auth.ClientID == nil {
-		return restapi.SearchSubscriptionsResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.SearchSubscriptionsResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 
@@ -76,7 +89,12 @@ func (s *Server) SearchSubscriptions(ctx context.Context, req *restapi.SearchSub
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid area"))}}
 	}
 
-	subscriptions, err := s.App.SearchSubscriptionsByOwner(ctx, cu, dssmodels.Owner(*req.Auth.ClientID))
+	repo, err := s.Store.Interact(ctx)
+	if err != nil {
+		return restapi.SearchSubscriptionsResponseSet{Response500: &api.InternalServerErrorBody{
+			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Unable to interact with store"))}}
+	}
+	subscriptions, err := repo.SearchSubscriptionsByOwner(ctx, cu, dssmodels.Owner(*req.Auth.ClientID))
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not search Subscriptions")
 		if stacktrace.GetCode(err) == dsserr.BadRequest {
@@ -107,7 +125,12 @@ func (s *Server) GetSubscription(ctx context.Context, req *restapi.GetSubscripti
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
 
-	subscription, err := s.App.GetSubscription(ctx, id)
+	repo, err := s.Store.Interact(ctx)
+	if err != nil {
+		return restapi.GetSubscriptionResponseSet{Response500: &api.InternalServerErrorBody{
+			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Unable to interact with store"))}}
+	}
+	subscription, err := repo.GetSubscription(ctx, id)
 	if err != nil {
 		return restapi.GetSubscriptionResponseSet{Response500: &api.InternalServerErrorBody{
 			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Could not get Subscription"))}}
@@ -125,7 +148,7 @@ func (s *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 ) restapi.CreateSubscriptionResponseSet {
 
 	if req.Auth.ClientID == nil {
-		return restapi.CreateSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.CreateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 	if req.BodyParseError != nil {
@@ -136,7 +159,7 @@ func (s *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 		return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing required USS base URL"))}}
 	}
-	extents, err := apiv2.FromVolume4D(&req.Body.Extents)
+	cellsExtents, err := apiv2.CellsVolume4DFromRest(&req.Body.Extents)
 	if err != nil {
 		return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Error parsing Volume4D: %v", stacktrace.RootCause(err)))}}
@@ -146,28 +169,14 @@ func (s *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 		return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Invalid ID format"))}}
 	}
-
-	if !s.AllowHTTPBaseUrls {
-		err = ridmodels.ValidateURL(string(req.Body.UssBaseUrl))
-		if err != nil {
-			return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
-				Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Failed to validate UssBaseUrl"))}}
-		}
-	}
-
-	sub := &ridmodels.Subscription{
-		ID:     id,
-		Owner:  dssmodels.Owner(*req.Auth.ClientID),
-		URL:    string(req.Body.UssBaseUrl),
-		Writer: s.Locality,
-	}
-
-	if err := sub.SetExtents(extents); err != nil {
+	url := string(req.Body.UssBaseUrl)
+	payload, err := operations.NewInsertSubscriptionPayload(id, dssmodels.Owner(*req.Auth.ClientID), url, s.Locality, cellsExtents, s.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
-			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid extents"))}}
+			Message: dsserr.Handle(ctx, err)}}
 	}
 
-	insertedSub, err := s.App.InsertSubscription(ctx, sub)
+	result, err := store.TransactWithResult[repos.Repository, *operations.SubscriptionResult](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not insert Subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
@@ -184,26 +193,14 @@ func (s *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 		}
 	}
 
-	// Find ISAs that were in this subscription's area.
-	isas, err := s.App.SearchISAs(ctx, sub.Cells, nil, nil)
-	if err != nil {
-		err = stacktrace.Propagate(err, "Could not search ISAs")
-		if stacktrace.GetCode(err) == dsserr.BadRequest {
-			return restapi.CreateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
-				Message: dsserr.Handle(ctx, err)}}
-		}
-		return restapi.CreateSubscriptionResponseSet{Response500: &api.InternalServerErrorBody{
-			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Got an unexpected error"))}}
-	}
-
 	// Convert the ISAs to REST.
-	restIsas := make([]restapi.IdentificationServiceArea, 0, len(isas))
-	for _, isa := range isas {
+	restIsas := make([]restapi.IdentificationServiceArea, 0, len(result.ISAs))
+	for _, isa := range result.ISAs {
 		restIsas = append(restIsas, *apiv2.ToIdentificationServiceArea(isa))
 	}
 
 	return restapi.CreateSubscriptionResponseSet{Response200: &restapi.PutSubscriptionResponse{
-		Subscription: *apiv2.ToSubscription(insertedSub),
+		Subscription: *apiv2.ToSubscription(result.Subscription),
 		ServiceAreas: &restIsas,
 	}}
 }
@@ -211,7 +208,6 @@ func (s *Server) CreateSubscription(ctx context.Context, req *restapi.CreateSubs
 // UpdateSubscription updates a single subscription.
 func (s *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubscriptionRequest,
 ) restapi.UpdateSubscriptionResponseSet {
-
 	version, err := dssmodels.VersionFromString(req.Version)
 	if err != nil {
 		return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
@@ -224,7 +220,7 @@ func (s *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubs
 	}
 
 	if req.Auth.ClientID == nil {
-		return restapi.UpdateSubscriptionResponseSet{Response403: &restapi.ErrorResponse{
+		return restapi.UpdateSubscriptionResponseSet{Response403: &api.ClientErrorBody{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.PermissionDenied, "Missing owner"))}}
 	}
 	if req.BodyParseError != nil {
@@ -235,32 +231,25 @@ func (s *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubs
 		return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing required USS base URL"))}}
 	}
-	extents, err := apiv2.FromVolume4D(&req.Body.Extents)
+	cellsExtents, err := apiv2.CellsVolume4DFromRest(&req.Body.Extents)
 	if err != nil {
 		return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
 			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Error parsing Volume4D: %v", stacktrace.RootCause(err)))}}
 	}
-
-	sub := &ridmodels.Subscription{
-		ID:      id,
-		Owner:   dssmodels.Owner(*req.Auth.ClientID),
-		URL:     string(req.Body.UssBaseUrl),
-		Version: version,
-		Writer:  s.Locality,
-	}
-
-	if err := sub.SetExtents(extents); err != nil {
+	url := string(req.Body.UssBaseUrl)
+	payload, err := operations.NewUpdateSubscriptionPayload(id, dssmodels.Owner(*req.Auth.ClientID), url, s.Locality, version, cellsExtents, s.AllowHTTPBaseUrls)
+	if err != nil {
 		return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
-			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid extents"))}}
+			Message: dsserr.Handle(ctx, err)}}
 	}
 
-	insertedSub, err := s.App.UpdateSubscription(ctx, sub)
+	result, err := store.TransactWithResult[repos.Repository, *operations.SubscriptionResult](ctx, s.Store, payload)
 	if err != nil {
 		err = stacktrace.Propagate(err, "Could not update Subscription")
 		errResp := &restapi.ErrorResponse{Message: dsserr.Handle(ctx, err)}
 		switch stacktrace.GetCode(err) {
 		case dsserr.PermissionDenied:
-			return restapi.UpdateSubscriptionResponseSet{Response403: errResp}
+			return restapi.UpdateSubscriptionResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		case dsserr.VersionMismatch:
 			return restapi.UpdateSubscriptionResponseSet{Response409: errResp}
 		case dsserr.BadRequest, dsserr.NotFound:
@@ -273,26 +262,14 @@ func (s *Server) UpdateSubscription(ctx context.Context, req *restapi.UpdateSubs
 		}
 	}
 
-	// Find ISAs that were in this subscription's area.
-	isas, err := s.App.SearchISAs(ctx, sub.Cells, nil, nil)
-	if err != nil {
-		err = stacktrace.Propagate(err, "Could not search ISAs")
-		if stacktrace.GetCode(err) == dsserr.BadRequest {
-			return restapi.UpdateSubscriptionResponseSet{Response400: &restapi.ErrorResponse{
-				Message: dsserr.Handle(ctx, err)}}
-		}
-		return restapi.UpdateSubscriptionResponseSet{Response500: &api.InternalServerErrorBody{
-			ErrorMessage: *dsserr.Handle(ctx, stacktrace.Propagate(err, "Got an unexpected error"))}}
-	}
-
 	// Convert the ISAs to REST.
-	restIsas := make([]restapi.IdentificationServiceArea, 0, len(isas))
-	for _, isa := range isas {
+	restIsas := make([]restapi.IdentificationServiceArea, 0, len(result.ISAs))
+	for _, isa := range result.ISAs {
 		restIsas = append(restIsas, *apiv2.ToIdentificationServiceArea(isa))
 	}
 
 	return restapi.UpdateSubscriptionResponseSet{Response200: &restapi.PutSubscriptionResponse{
-		Subscription: *apiv2.ToSubscription(insertedSub),
+		Subscription: *apiv2.ToSubscription(result.Subscription),
 		ServiceAreas: &restIsas,
 	}}
 }

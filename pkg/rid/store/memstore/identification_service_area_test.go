@@ -19,22 +19,24 @@ var (
 	_           repos.ISA = &repo{}
 	overflow              = uint64(17106221850767130624) // face 5 L13 overflows
 	serviceArea           = &ridmodels.IdentificationServiceArea{
-		ID:        dssmodels.ID(uuid.New().String()),
-		Owner:     dssmodels.Owner(uuid.New().String()),
-		URL:       "https://no/place/like/home/for/flights",
-		StartTime: &startTime,
-		EndTime:   &endTime,
-		Writer:    writer,
-		Cells: s2.CellUnion{
-			s2.CellID(overflow),
-			s2.CellID(17106221850767130624),
+		ID:     dssmodels.ID(uuid.New().String()),
+		Owner:  dssmodels.Owner(uuid.New().String()),
+		URL:    "https://no/place/like/home/for/flights",
+		Writer: writer,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime: &startTime,
+			EndTime:   &endTime,
+			Cells: s2.CellUnion{
+				s2.CellID(overflow),
+				s2.CellID(17106221850767130624),
+			},
 		},
 	}
 )
 
 func TestStoreSearchISAs(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	cells := s2.CellUnion{
 		s2.CellID(17106221850767130624),
 		s2.CellID(17106221885126868992),
@@ -137,7 +139,7 @@ func TestStoreSearchISAs(t *testing.T) {
 
 func TestBadVersion(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	saOut1, err := repo.InsertISA(ctx, serviceArea)
@@ -159,7 +161,7 @@ func TestBadVersion(t *testing.T) {
 
 func TestStoreExpiredISA(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	saOut, err := repo.InsertISA(ctx, serviceArea)
@@ -194,7 +196,7 @@ func TestStoreExpiredISA(t *testing.T) {
 
 func TestStoreDeleteISAs(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	// Insert the ISA.
@@ -215,14 +217,16 @@ func TestStoreDeleteISAs(t *testing.T) {
 
 func TestStoreISAWithNoGeoData(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	endTime := fakeClock.Now().Add(24 * time.Hour)
 	sub := &ridmodels.IdentificationServiceArea{
-		ID:      dssmodels.ID(uuid.New().String()),
-		Owner:   dssmodels.Owner("original owner"),
-		EndTime: &endTime,
+		ID:    dssmodels.ID(uuid.New().String()),
+		Owner: dssmodels.Owner("original owner"),
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			EndTime: &endTime,
+		},
 	}
 	_, err := repo.InsertISA(ctx, sub)
 	require.Error(t, err)
@@ -230,7 +234,7 @@ func TestStoreISAWithNoGeoData(t *testing.T) {
 
 func TestListExpiredISAs(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	// Insert ISA with endtime 1 day from now
@@ -254,14 +258,14 @@ func TestListExpiredISAs(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, saOut2)
 
-	serviceAreas, err := repo.ListExpiredISAs(ctx, writer, fakeClock.Now().Add(-30*time.Minute))
+	serviceAreas, err := repo.ListExpiredISAs(ctx, fakeClock.Now().Add(-30*time.Minute))
 	require.NoError(t, err)
 	require.Len(t, serviceAreas, 1)
 }
 
 func TestListExpiredISAsWithEmptyWriter(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	// Insert ISA with endtime 1 day from now
@@ -287,14 +291,53 @@ func TestListExpiredISAsWithEmptyWriter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, saOut2)
 
-	serviceAreas, err := repo.ListExpiredISAs(ctx, "", fakeClock.Now().Add(-30*time.Minute))
+	serviceAreas, err := repo.ListExpiredISAs(ctx, fakeClock.Now().Add(-30*time.Minute))
 	require.NoError(t, err)
 	require.Len(t, serviceAreas, 1)
 }
 
+func TestDeleteExpiredISAs(t *testing.T) {
+	ctx := context.Background()
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
+	repo := setUpStore(t)
+
+	start := fakeClock.Now().Add(-2 * time.Hour)
+	expiredEnd := fakeClock.Now().Add(-time.Hour)
+	activeEnd := fakeClock.Now().Add(time.Hour)
+	for _, isa := range []struct {
+		id  dssmodels.ID
+		end *time.Time
+	}{
+		{id: "00000000-0000-0000-0000-000000000003", end: &activeEnd},
+		{id: "00000000-0000-0000-0000-000000000002", end: &expiredEnd},
+		{id: "00000000-0000-0000-0000-000000000001", end: &expiredEnd},
+	} {
+		in := *serviceArea
+		in.CellsVolume4D = &dssmodels.CellsVolume4D{Cells: serviceArea.Cells, StartTime: &start, EndTime: isa.end}
+		in.ID = isa.id
+		_, err := repo.InsertISA(ctx, &in)
+		require.NoError(t, err)
+	}
+
+	deleted, err := repo.DeleteExpiredISAs(ctx, fakeClock.Now(), 1)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{"00000000-0000-0000-0000-000000000001"}, deleted)
+
+	deleted, err = repo.DeleteExpiredISAs(ctx, fakeClock.Now(), 0)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{"00000000-0000-0000-0000-000000000002"}, deleted)
+
+	expired, err := repo.ListExpiredISAs(ctx, fakeClock.Now())
+	require.NoError(t, err)
+	require.Empty(t, expired)
+	got, err := repo.GetISA(ctx, "00000000-0000-0000-0000-000000000003", false)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
 func TestStoreCountISAs(t *testing.T) {
 	ctx := context.Background()
-	ctx = timestamp.WithRequestTimestamp(ctx, fakeClock.Now())
+	ctx = timestamp.NewContext(ctx, fakeClock.Now())
 	repo := setUpStore(t)
 
 	// Insert the ISA.

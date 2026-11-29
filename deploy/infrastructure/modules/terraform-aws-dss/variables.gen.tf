@@ -67,6 +67,51 @@ variable "aws_create_storage_class" {
 }
 
 
+variable "aws_enable_node_auto_repair" {
+  type        = bool
+  description = <<-EOT
+  Enable EKS node auto repair on the managed node group.
+
+  When enabled, EKS monitors the health of the worker nodes and automatically replaces nodes
+  which become unhealthy (for instance, nodes stuck in `NotReady`).
+  This is particularly important for datastores, since a datastore pod cannot be rescheduled on
+  another node already hosting a datastore pod.
+  Nodes are repaired one at a time so that a majority of the datastore nodes stays available.
+
+  This matches the default behavior of GKE node pools, where auto repair is enabled by default
+  (see https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair).
+
+  See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.
+
+  Example: `true`
+  EOT
+
+  default = true
+}
+
+
+variable "aws_enable_node_monitoring_agent" {
+  type        = bool
+  description = <<-EOT
+  Install the EKS node monitoring agent add-on (`eks-node-monitoring-agent`).
+
+  The agent runs on every worker node and reports additional node health conditions
+  (container runtime, kernel, networking, storage). When EKS node auto repair is enabled
+  on the node group, it uses them to detect and replace unhealthy nodes beyond the standard
+  `Ready` condition.
+
+  The agent runs as a privileged DaemonSet with the `NET_ADMIN` capability, so it is
+  disabled by default. Review it against your security requirements before enabling it.
+
+  See https://docs.aws.amazon.com/eks/latest/userguide/node-health.html for more details.
+
+  Example: `true`
+  EOT
+
+  default = false
+}
+
+
 variable "app_hostname" {
   type        = string
   description = <<-EOT
@@ -81,7 +126,7 @@ variable "db_hostname_suffix" {
   description = <<-EOT
   The domain name suffix shared by all of your databases nodes.
   For instance, if your database nodes were addressable at 0.db.example.com,
-  1.db.example.com and 2.db.example.com (CockroachDB) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
+  1.db.example.com and 2.db.example.com (CockroachDB, Raft) or 0.master.db.example.com, 1.tserver.db.example.com (Yugabyte), then the value would be db.example.com.
   Example: db.example.com
   EOT
 }
@@ -92,12 +137,12 @@ variable "datastore_type" {
   description = <<-EOT
   Type of datastore used
 
-  Supported technologies: cockroachdb, yugabyte
+  Supported technologies: cockroachdb, yugabyte, raft
   EOT
 
   validation {
-    condition     = contains(["cockroachdb", "yugabyte"], var.datastore_type)
-    error_message = "Supported technologies: cockroachdb, yugabyte"
+    condition     = contains(["cockroachdb", "yugabyte", "raft"], var.datastore_type)
+    error_message = "Supported technologies: cockroachdb, yugabyte, raft"
   }
 
   default = "cockroachdb"
@@ -114,8 +159,8 @@ variable "node_count" {
   EOT
 
   validation {
-    condition     = (var.datastore_type == "cockroachdb" && contains([1, 3], var.node_count)) || (var.datastore_type == "yugabyte" && var.node_count > 0)
-    error_message = "Currently, only 1 node or 3 nodes deployments are supported for CockroachDB. If you use Yugabyte, you need to have at least one node."
+    condition     = (var.datastore_type == "cockroachdb" && contains([1, 3], var.node_count)) || (contains(["yugabyte", "raft"], var.datastore_type) && var.node_count > 0)
+    error_message = "Currently, only 1 node or 3 nodes deployments are supported for CockroachDB. If you use Yugabyte or Raft, you need to have at least one node."
   }
 }
 
@@ -148,12 +193,12 @@ variable "kubernetes_version" {
   description = <<-EOT
   Desired version of the Kubernetes cluster control plane and nodes.
 
-  Supported versions: 1.28 to 1.35
+  Supported versions: 1.28 to 1.36
   EOT
 
   validation {
-    condition     = contains(["1.28", "1.29", "1.30", "1.31", "1.32", "1.33", "1.34", "1.35"], var.kubernetes_version)
-    error_message = "Supported versions: 1.28 to 1.35"
+    condition     = contains(["1.28", "1.29", "1.30", "1.31", "1.32", "1.33", "1.34", "1.35", "1.36"], var.kubernetes_version)
+    error_message = "Supported versions: 1.28 to 1.36"
   }
 }
 
@@ -247,6 +292,18 @@ variable "image_pull_secret" {
   default     = ""
 }
 
+variable "core_service_image_pull_policy" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+  Kubernetes image pull policy of the core-service containers.
+  When empty, `Always` is used (`IfNotPresent` on minikube with Tanka).
+
+  Example: `IfNotPresent`
+  EOT
+}
+
+
 variable "authorization" {
   type = object({
     public_key_pem_path = optional(string)
@@ -314,6 +371,13 @@ variable "authorization" {
 }
 
 
+variable "enable_rid" {
+  type        = bool
+  description = "Set this boolean true to enable ASTM F3411-19 and F3411-22a Remote ID functionalities"
+  default     = true
+}
+
+
 variable "enable_scd" {
   type        = bool
   description = "Set this boolean true to enable ASTM strategic conflict detection functionality"
@@ -334,14 +398,27 @@ variable "enable_time_based_notification_index" {
 }
 
 
+variable "dump_requests" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+  Set to true to log full HTTP requests and responses of the core-service.
+  It dumps sensitive information to logs; intended only for debugging and/or development.
+
+  Example: `false`
+  EOT
+}
+
+
 variable "should_init" {
   type        = bool
   description = <<-EOT
   Set to false if joining an existing pool, true if creating the first DSS instance
   for a pool. When set true, this can initialize the data directories on your cluster,
   and prevent you from joining an existing pool.
+  If should_init is true, crdb_external_nodes shall be empty
 
-  Only used for CockroachDB with Tanka
+  Only used for CockroachDB
 
   Example: `true`
   EOT
@@ -385,6 +462,29 @@ variable "desired_aux_db_version" {
 }
 
 
+variable "schema_manager_enabled" {
+  type        = bool
+  default     = true
+  description = <<-EOT
+  Set to false to not deploy the schema manager jobs.
+  With Tanka, the schema manager jobs are always deployed when `should_init` is true.
+
+  Example: `true`
+  EOT
+}
+
+
+variable "schema_manager_image" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+  Image used by the schema manager and evict jobs. When empty, `image` is used.
+
+  Example: `docker.io/interuss/dss:v0.15.0`
+  EOT
+}
+
+
 variable "crdb_image_tag" {
   type        = string
   description = <<-EOT
@@ -403,10 +503,189 @@ variable "crdb_cluster_name" {
   A string that specifies a CRDB cluster name. This is used together to ensure that all newly created
   nodes join the intended cluster when you are running multiple clusters.
   The CRDB cluster is automatically given a randomly-generated name if an empty string is provided.
-  The CRDB cluster name must be 6-20 characters in length, and can include lowercase letters, numbers,
-  and dashes (but no leading or trailing dashes). A cluster's name cannot be edited after it is created.
+  The CRDB cluster name must be 1-256 characters in length, start with a letter, and can include letters,
+  numbers, and dashes (but no trailing dash). A cluster's name cannot be edited after it is created.
 
   Example: interuss-us-production
+  EOT
+}
+
+
+variable "crdb_cache" {
+  type        = string
+  description = <<-EOT
+  Size of the CockroachDB storage engine cache, passed to the `--cache` flag of `cockroach start`.
+  Either a percentage of the memory available to the container or an absolute size.
+
+  Example: `25%` or `2GiB`
+  EOT
+
+  default = "25%"
+}
+
+
+variable "crdb_max_sql_memory" {
+  type        = string
+  description = <<-EOT
+  Maximum memory CockroachDB can use for SQL queries, passed to the `--max-sql-memory` flag of `cockroach start`.
+  Either a percentage of the memory available to the container or an absolute size.
+
+  Example: `25%` or `2GiB`
+  EOT
+
+  default = "25%"
+}
+
+
+variable "crdb_cpu_request" {
+  type        = string
+  description = <<-EOT
+  Kubernetes CPU request of the CockroachDB containers.
+  Not set by default.
+
+  Example: `3.5`
+  EOT
+
+  default = ""
+}
+
+
+variable "crdb_memory_request" {
+  type        = string
+  description = <<-EOT
+  Kubernetes memory request of the CockroachDB containers.
+  Not set by default.
+
+  Example: `14Gi`
+  EOT
+
+  default = ""
+}
+
+
+variable "crdb_cpu_limit" {
+  type        = string
+  description = <<-EOT
+  Kubernetes CPU limit of the CockroachDB containers.
+  Not set by default.
+
+  Example: `3.5`
+  EOT
+
+  default = ""
+}
+
+
+variable "crdb_memory_limit" {
+  type        = string
+  description = <<-EOT
+  Kubernetes memory limit of the CockroachDB containers.
+  Not set by default.
+
+  Example: `14Gi`
+  EOT
+
+  default = ""
+}
+
+
+variable "crdb_env" {
+  type        = map(string)
+  description = <<-EOT
+  Additional environment variables of the CockroachDB containers, for instance to tune the Go runtime.
+
+  Example: `{ GOGC = "80", GOMAXPROCS = "2" }`
+  EOT
+
+  default = {}
+}
+
+
+variable "crdb_enable_liveness_probe" {
+  type        = bool
+  description = "Set this boolean false to replace the CockroachDB liveness probe by a probe that always succeeds. See https://github.com/interuss/dss/issues/1732 for potential reasons to do so."
+  default     = true
+}
+
+
+variable "crdb_enable_readiness_probe" {
+  type        = bool
+  description = "Set this boolean false to replace the CockroachDB readiness probe by a probe that always succeeds. See https://github.com/interuss/dss/issues/1732 for potential reasons to do so."
+  default     = true
+}
+
+
+variable "core_service_cpu_request" {
+  type        = string
+  description = <<-EOT
+  Kubernetes CPU request of the core-service containers.
+  Not set by default.
+
+  Example: `0.5`
+  EOT
+
+  default = ""
+}
+
+
+variable "core_service_memory_request" {
+  type        = string
+  description = <<-EOT
+  Kubernetes memory request of the core-service containers.
+  Not set by default.
+
+  Example: `2Gi`
+  EOT
+
+  default = ""
+}
+
+
+variable "core_service_cpu_limit" {
+  type        = string
+  description = <<-EOT
+  Kubernetes CPU limit of the core-service containers.
+  Not set by default.
+
+  Example: `0.5`
+  EOT
+
+  default = ""
+}
+
+
+variable "core_service_memory_limit" {
+  type        = string
+  description = <<-EOT
+  Kubernetes memory limit of the core-service containers.
+  Not set by default.
+
+  Example: `2Gi`
+  EOT
+
+  default = ""
+}
+
+
+variable "core_service_env" {
+  type        = map(string)
+  description = <<-EOT
+  Additional environment variables of the core-service containers, for instance to tune the Go runtime.
+
+  Example: `{ GOGC = "80", GOMEMLIMIT = "1800MiB" }`
+  EOT
+
+  default = {}
+}
+
+
+variable "gcp_prof_service_name" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+  Service name for the Go profiler of the core-service. The profiler is disabled when empty.
+
+  Example: `dss-core-service`
   EOT
 }
 
@@ -447,19 +726,25 @@ variable "crdb_external_nodes" {
 variable "kubernetes_namespace" {
   type        = string
   description = <<-EOT
-  Namespace where to deploy Kubernetes resources. Only default is supported at the moment.
+  Namespace where to deploy Kubernetes resources.
 
   Example: `default`
   EOT
 
   default = "default"
-
-  # TODO: Adapt current deployment scripts in /build/deploy to support default is supported for the moment.
-  validation {
-    condition     = var.kubernetes_namespace == "default"
-    error_message = "Only default namespace is supported at the moment"
-  }
 }
+
+variable "psp_role_ref" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+  Name of the ClusterRole bound to all the service accounts of the namespace, for Pod Security Policies.
+  No RoleBinding is created when empty.
+
+  Example: `psp:privileged`
+  EOT
+}
+
 
 variable "yugabyte_cloud" {
   type        = string
@@ -520,6 +805,119 @@ variable "yugabyte_external_nodes" {
 
 
 
+variable "raft_cluster_id" {
+  type        = number
+  description = <<-EOT
+  Raft cluster ID. Must be identical on all nodes of the pool.
+
+  Only used with the raft datastore.
+
+  Example: `1`
+  EOT
+
+  validation {
+    condition     = var.raft_cluster_id >= 1
+    error_message = "raft_cluster_id must be equal to or greater than 1."
+  }
+
+  default = 1
+}
+
+
+variable "raft_port" {
+  type        = number
+  description = <<-EOT
+  Port of the Raft listener of the nodes of this instance.
+
+  Only used with the raft datastore.
+
+  Example: `2407`
+  EOT
+
+  default = 2407
+}
+
+
+variable "raft_tls_secret" {
+  type        = string
+  description = <<-EOT
+  Name of the Kubernetes secret holding the mutual TLS material of the Raft listeners:
+  `node.raft-<i>.crt`/`node.raft-<i>.key` is the certificate of the pod of ordinal `<i>` of this instance,
+  `ca.crt` is the PEM bundle of the CAs of every participant of the pool, including its own.
+
+  Only used with the raft datastore.
+
+  Example: `dss.raft.certs`
+  EOT
+
+  default = "dss.raft.certs"
+}
+
+
+variable "raft_storage_size" {
+  type        = string
+  description = <<-EOT
+  Size of the persistent volume of each Raft node.
+
+  Only used with the raft datastore.
+
+  Example: `100Gi`
+  EOT
+
+  default = "100Gi"
+}
+
+
+variable "raft_automatic_bootstrap" {
+  type        = bool
+  description = <<-EOT
+  Form the Raft groups automatically: the first node of this instance bootstraps them, then the other nodes of
+  this instance and the nodes of `raft_automatic_bootstrap_nodes` are added to them one at a time, retrying until
+  all of them are members.
+
+  Only meant for automation: enable it only for the first nodes of a cluster, otherwise independent Raft groups
+  are created.
+
+  Only used with the raft datastore.
+
+  Example: `true`
+  EOT
+
+  default = false
+}
+
+
+variable "raft_automatic_bootstrap_nodes" {
+  type        = list(string)
+  description = <<-EOT
+  Addresses (host:port, no scheme) of the Raft listeners of the nodes of other participants to add to the Raft
+  groups with `raft_automatic_bootstrap`.
+
+  Only used with the raft datastore.
+
+  Example: `["0.raft.dss.example.com:2407", "1.raft.dss.example.com:2407"]`
+  EOT
+
+  default = []
+}
+
+
+variable "certificates_organization" {
+  type        = string
+  description = <<-EOT
+  Name of the organization operating this DSS instance, passed as --organization to dss-certs.py by the
+  generated dss-certs.sh helper. The combination of the kubernetes context name and this organization
+  shall be unique in the pool.
+
+  Only used with the yugabyte and raft datastores.
+
+  Example: `InterUSS`
+  EOT
+
+  default = "default_orga"
+}
+
+
 variable "evict_enable_scd_cron" {
   type        = bool
   description = <<-EOT
@@ -535,10 +933,11 @@ variable "evict_scd_schedule" {
   type        = string
   description = <<-EOT
   When the SCD cleanup job shall be performed; expressed in cron format (https://crontab.guru/).
+  Leave empty to run daily at 2 AM at a minute deterministically derived from the locality.
 
   EOT
 
-  default = "0 2 * * *"
+  default = ""
 }
 
 
@@ -563,6 +962,42 @@ variable "evict_scd_timeout" {
   EOT
 
   default = ""
+}
+
+
+variable "evict_scd_limit" {
+  type        = number
+  description = <<-EOT
+  Maximum number of entities deleted by each run of the SCD eviction command.
+  Set to 0 to delete all expired entities in a single run.
+
+  Example: `1000`
+  EOT
+
+  default = 0
+
+  validation {
+    condition     = var.evict_scd_limit >= 0
+    error_message = "evict_scd_limit must be equal to or greater than 0."
+  }
+}
+
+
+variable "evict_scd_batch_size" {
+  type        = number
+  description = <<-EOT
+  Number of entities deleted per batch query (per type) by each run of the SCD eviction command.
+  Set to 0 to delete all expired entities in a single query (per type).
+
+  Example: `100`
+  EOT
+
+  default = 0
+
+  validation {
+    condition     = var.evict_scd_batch_size >= 0
+    error_message = "evict_scd_batch_size must be equal to or greater than 0."
+  }
 }
 
 
@@ -603,10 +1038,11 @@ variable "evict_rid_schedule" {
   type        = string
   description = <<-EOT
   When the RID cleanup job shall be performed; expressed in cron format (https://crontab.guru/).
+  Leave empty to run hourly at a minute deterministically derived from the locality.
 
   EOT
 
-  default = "*/30 * * * *"
+  default = ""
 }
 
 
@@ -631,6 +1067,42 @@ variable "evict_rid_timeout" {
   EOT
 
   default = ""
+}
+
+
+variable "evict_rid_limit" {
+  type        = number
+  description = <<-EOT
+  Maximum number of entities deleted by each run of the RID eviction command.
+  Set to 0 to delete all expired entities in a single run.
+
+  Example: `1000`
+  EOT
+
+  default = 0
+
+  validation {
+    condition     = var.evict_rid_limit >= 0
+    error_message = "evict_rid_limit must be equal to or greater than 0."
+  }
+}
+
+
+variable "evict_rid_batch_size" {
+  type        = number
+  description = <<-EOT
+  Number of entities deleted per batch query (per type) by each run of the RID eviction command.
+  Set to 0 to delete all expired entities in a single query (per type).
+
+  Example: `100`
+  EOT
+
+  default = 0
+
+  validation {
+    condition     = var.evict_rid_batch_size >= 0
+    error_message = "evict_rid_batch_size must be equal to or greater than 0."
+  }
 }
 
 
@@ -676,6 +1148,36 @@ variable "enable_dss_metrics" {
   Require DSS version to be at least 0.23.0.
 
   Example: `true`
+  EOT
+}
+
+
+variable "alerting" {
+  type = object({
+    smtp_smarthost = string
+    smtp_email     = string
+    smtp_password  = string
+    dest           = string
+  })
+  default     = null
+  sensitive   = true
+  description = <<-EOT
+  Alerting by email with Alertmanager. Alerting is disabled when not set.
+
+  - smtp_smarthost: SMTP server, with its port.
+  - smtp_email: Email address sending the alerts, also used to authenticate on the SMTP server.
+  - smtp_password: Password to authenticate on the SMTP server.
+  - dest: Email address receiving the alerts.
+
+  Example:
+  ```
+  {
+    smtp_smarthost     = "smtp.example.com:587"
+    smtp_email         = "dss@example.com"
+    smtp_password      = "password"
+    dest               = "team@example.com"
+  }
+  ```
   EOT
 }
 

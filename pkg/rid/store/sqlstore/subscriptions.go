@@ -21,7 +21,7 @@ const (
 )
 
 // process a query that should return one or many subscriptions.
-func (r *repo) process(ctx context.Context, query string, args ...interface{}) ([]*ridmodels.Subscription, error) {
+func (r *repo) process(ctx context.Context, query string, args ...any) ([]*ridmodels.Subscription, error) {
 	rows, err := r.Query(ctx, query, args...)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error in query: %s", query)
@@ -33,7 +33,7 @@ func (r *repo) process(ctx context.Context, query string, args ...interface{}) (
 
 	var writer pgtype.Text
 	for rows.Next() {
-		s := new(ridmodels.Subscription)
+		s := &ridmodels.Subscription{CellsVolume4D: &dssmodels.CellsVolume4D{}}
 
 		var updateTime time.Time
 
@@ -69,7 +69,7 @@ func (r *repo) process(ctx context.Context, query string, args ...interface{}) (
 }
 
 // processOne processes a query that should return exactly a single subscription.
-func (r *repo) processOne(ctx context.Context, query string, args ...interface{}) (*ridmodels.Subscription, error) {
+func (r *repo) processOne(ctx context.Context, query string, args ...any) (*ridmodels.Subscription, error) {
 	subs, err := r.process(ctx, query, args...)
 	if err != nil {
 		return nil, err // No need to Propagate this error as this stack layer does not add useful information
@@ -294,32 +294,31 @@ func (r *repo) SearchSubscriptionsByOwner(ctx context.Context, cells s2.CellUnio
 	return r.process(ctx, query, dssql.CellUnionToCellIds(cells), owner, r.clock.Now(), dssmodels.MaxResultLimit)
 }
 
-// ListExpiredSubscriptions lists all expired Subscriptions based on writer.
-// The function queries both empty writer and null writer when passing empty string as a writer.
-func (r *repo) ListExpiredSubscriptions(ctx context.Context, writer string, threshold time.Time) ([]*ridmodels.Subscription, error) {
-	if len(writer) == 0 {
-		query := fmt.Sprintf(`
-            SELECT
-                %s
-            FROM
-                subscriptions
-            WHERE
-                ends_at <= $1
-            AND
-                (writer = '' OR writer IS NULL)`, subscriptionFields)
-		return r.process(ctx, query, threshold)
-	}
-
-	query := fmt.Sprintf(`
+// ListExpiredSubscriptions lists the IDs of all expired Subscriptions.
+func (r *repo) ListExpiredSubscriptions(ctx context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	return dssql.FetchIDs(ctx, r.Queryable, `
         SELECT
-            %s
+            id
         FROM
             subscriptions
         WHERE
-            ends_at <= $1
-        AND
-            writer = $2`, subscriptionFields)
-	return r.process(ctx, query, threshold, writer)
+            ends_at <= $1`, threshold)
+}
+
+// DeleteExpiredSubscriptions deletes up to `limit` expired Subscriptions and returns the
+// IDs of the deleted Subscriptions. A limit of 0 means unlimited.
+func (r *repo) DeleteExpiredSubscriptions(ctx context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	expiredQuery, args := dssql.AppendLimitClause(`
+			SELECT id
+			FROM subscriptions
+			WHERE ends_at <= $1`, []any{threshold}, limit)
+	deleteExpiredQuery := fmt.Sprintf(`
+		WITH expired AS (%s
+		)
+		DELETE FROM subscriptions
+		WHERE id IN (SELECT id FROM expired)
+		RETURNING id`, expiredQuery)
+	return dssql.FetchIDs(ctx, r.Queryable, deleteExpiredQuery, args...)
 }
 
 func (r *repo) CountSubscriptions(ctx context.Context) (int64, error) {

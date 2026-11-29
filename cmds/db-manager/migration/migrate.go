@@ -219,7 +219,7 @@ func migrate(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("failed to get current database version for %s: %w", dbName, err)
 		}
 		if !actualVersion.Equal(*newVersion) {
-			return fmt.Errorf("migration %s should have migrated %s schema version %v to %v, but instead resulted in %v", fullFilePath, dbName, currentVersion, newVersion, currentVersion)
+			return fmt.Errorf("migration %s should have migrated %s schema version %v to %v, but instead resulted in %v", fullFilePath, dbName, currentVersion, newVersion, actualVersion)
 		}
 		currentVersion = actualVersion
 		currentStepIndex = newCurrentStepIndex
@@ -278,7 +278,7 @@ func enumerateMigrationSteps(path *string) ([]MigrationStep, error) {
 	// Render sorted step list
 	result := make([]MigrationStep, len(versions)+1)
 	result[0].version = *semver.New("0.0.0")
-	for i := 0; i < len(versions); i++ {
+	for i := range versions {
 		result[i+1] = steps[*versions[i]]
 	}
 

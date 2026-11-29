@@ -14,14 +14,20 @@ import (
 	dssmodels "github.com/interuss/dss/pkg/models"
 	ridmodels "github.com/interuss/dss/pkg/rid/models"
 	apiv1 "github.com/interuss/dss/pkg/rid/models/api/v1"
+	"github.com/interuss/dss/pkg/rid/operations"
 	"github.com/interuss/dss/pkg/rid/repos"
 	dssstore "github.com/interuss/dss/pkg/store"
+	"github.com/interuss/dss/pkg/timestamp"
 	"github.com/interuss/stacktrace"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 var timeout = time.Second * 10
+
+func newTestContext() context.Context {
+	return timestamp.NewContext(context.Background(), time.Now())
+}
 
 func mustTimestamp(ts *string) *time.Time {
 	t, err := time.Parse(time.RFC3339Nano, *ts)
@@ -39,31 +45,6 @@ func mustPolygonToCellIDs(p *restapi.GeoPolygon) s2.CellUnion {
 	return cells
 }
 
-type mockApp struct {
-	mock.Mock
-}
-
-func (ma *mockApp) InsertSubscription(ctx context.Context, s *ridmodels.Subscription) (*ridmodels.Subscription, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := ma.Called(ctx, s)
-	return args.Get(0).(*ridmodels.Subscription), args.Error(1)
-}
-
-func (ma *mockApp) UpdateSubscription(ctx context.Context, s *ridmodels.Subscription) (*ridmodels.Subscription, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := ma.Called(ctx, s)
-	return args.Get(0).(*ridmodels.Subscription), args.Error(1)
-}
-
-func (ma *mockApp) GetSubscription(ctx context.Context, id dssmodels.ID) (*ridmodels.Subscription, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := ma.Called(ctx, id)
-	return args.Get(0).(*ridmodels.Subscription), args.Error(1)
-}
-
 type mockStore struct {
 	mock.Mock
 }
@@ -79,46 +60,47 @@ func (ms *mockStore) Transact(ctx context.Context, request dssstore.OperationReq
 	return args.Get(0), args.Error(1)
 }
 
-func (ms *mockStore) Close() error {
+func (ms *mockStore) Ready() bool {
+	return true
+}
+
+func (ms *mockStore) Shutdown(_ context.Context) error {
 	args := ms.Called()
 	return args.Error(0)
 }
 
-func (ma *mockApp) SearchSubscriptionsByOwner(ctx context.Context, cells s2.CellUnion, owner dssmodels.Owner) ([]*ridmodels.Subscription, error) {
+// mockRepo mocks repos.Repository, implementing only the methods exercised via
+// Store.Interact by these tests. The rest panic if called.
+type mockRepo struct {
+	mock.Mock
+	repos.Repository
+}
+
+func (mr *mockRepo) GetSubscription(ctx context.Context, id dssmodels.ID) (*ridmodels.Subscription, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := ma.Called(ctx, cells, owner)
+	args := mr.Called(ctx, id)
+	return args.Get(0).(*ridmodels.Subscription), args.Error(1)
+}
+
+func (mr *mockRepo) SearchSubscriptionsByOwner(ctx context.Context, cells s2.CellUnion, owner dssmodels.Owner) ([]*ridmodels.Subscription, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	args := mr.Called(ctx, cells, owner)
 	return args.Get(0).([]*ridmodels.Subscription), args.Error(1)
 }
 
-func (ma *mockApp) GetISA(ctx context.Context, id dssmodels.ID) (*ridmodels.IdentificationServiceArea, error) {
+func (mr *mockRepo) GetISA(ctx context.Context, id dssmodels.ID, forUpdate bool) (*ridmodels.IdentificationServiceArea, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := ma.Called(ctx, id)
+	args := mr.Called(ctx, id, forUpdate)
 	return args.Get(0).(*ridmodels.IdentificationServiceArea), args.Error(1)
 }
 
-func (ma *mockApp) DeleteISA(ctx context.Context, id dssmodels.ID, owner dssmodels.Owner, version *dssmodels.Version) (*ridmodels.IdentificationServiceArea, []*ridmodels.Subscription, error) {
+func (mr *mockRepo) SearchISAs(ctx context.Context, cells s2.CellUnion, earliest *time.Time, latest *time.Time) ([]*ridmodels.IdentificationServiceArea, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := ma.Called(ctx, id, owner, version)
-	return args.Get(0).(*ridmodels.IdentificationServiceArea), args.Get(1).([]*ridmodels.Subscription), args.Error(2)
-}
-
-func (ma *mockApp) InsertISA(ctx context.Context, isa *ridmodels.IdentificationServiceArea) (*ridmodels.IdentificationServiceArea, []*ridmodels.Subscription, error) {
-	args := ma.Called(ctx, isa)
-	return args.Get(0).(*ridmodels.IdentificationServiceArea), args.Get(1).([]*ridmodels.Subscription), args.Error(2)
-}
-
-func (ma *mockApp) UpdateISA(ctx context.Context, isa *ridmodels.IdentificationServiceArea) (*ridmodels.IdentificationServiceArea, []*ridmodels.Subscription, error) {
-	args := ma.Called(ctx, isa)
-	return args.Get(0).(*ridmodels.IdentificationServiceArea), args.Get(1).([]*ridmodels.Subscription), args.Error(2)
-}
-
-func (ma *mockApp) SearchISAs(ctx context.Context, cells s2.CellUnion, earliest *time.Time, latest *time.Time) ([]*ridmodels.IdentificationServiceArea, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	args := ma.Called(ctx, cells, earliest, latest)
+	args := mr.Called(ctx, cells, earliest, latest)
 	return args.Get(0).([]*ridmodels.IdentificationServiceArea), args.Error(1)
 }
 
@@ -136,7 +118,7 @@ func TestDeleteSubscription(t *testing.T) {
 			name:         "subscription-is-returned-if-returned-from-store",
 			id:           dssmodels.ID(uuid.New().String()),
 			version:      testdata.Version,
-			subscription: &ridmodels.Subscription{},
+			subscription: &ridmodels.Subscription{CellsVolume4D: &dssmodels.CellsVolume4D{}},
 		},
 		{
 			name:     "error-is-returned-if-returned-from-store",
@@ -192,52 +174,17 @@ func TestCreateSubscription(t *testing.T) {
 			callbacks: restapi.SubscriptionCallbacks{IdentificationServiceAreaUrl: &testdata.CallbackURL},
 			extents:   testdata.LoopVolume4D,
 			wantSubscription: &ridmodels.Subscription{
-				ID:         "4348c8e5-0b1c-43cf-9114-2e67a4532765",
-				Owner:      "foo",
-				URL:        "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-				StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
-				EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
-				AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
-				AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
-				Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
-			},
-		},
-		{
-			name:      "missing-extents",
-			id:        dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			callbacks: restapi.SubscriptionCallbacks{IdentificationServiceAreaUrl: &testdata.CallbackURL},
-			appErr:    dsserr.BadRequest,
-			wantErr:   &respSet.Response400,
-		},
-		{
-			name:      "missing-extents-spatial-volume",
-			id:        dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			callbacks: restapi.SubscriptionCallbacks{IdentificationServiceAreaUrl: &testdata.CallbackURL},
-			extents:   restapi.Volume4D{},
-			appErr:    dsserr.BadRequest,
-			wantErr:   &respSet.Response400,
-		},
-		{
-			name:      "missing-spatial-volume-footprint",
-			id:        dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			callbacks: restapi.SubscriptionCallbacks{IdentificationServiceAreaUrl: &testdata.CallbackURL},
-			extents: restapi.Volume4D{
-				SpatialVolume: restapi.Volume3D{},
-			},
-			appErr:  dsserr.BadRequest,
-			wantErr: &respSet.Response400,
-		},
-		{
-			name:      "missing-spatial-volume-footprint",
-			id:        dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			callbacks: restapi.SubscriptionCallbacks{IdentificationServiceAreaUrl: &testdata.CallbackURL},
-			extents: restapi.Volume4D{
-				SpatialVolume: restapi.Volume3D{
-					Footprint: restapi.GeoPolygon{},
+				ID:    "4348c8e5-0b1c-43cf-9114-2e67a4532765",
+				Owner: "foo",
+				URL:   "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
+				CellsVolume4D: &dssmodels.CellsVolume4D{
+					StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
+					EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
+					AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
+					AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
+					Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
 				},
 			},
-			appErr:  dsserr.BadRequest,
-			wantErr: &respSet.Response400,
 		},
 		{
 			name:    "missing-callbacks",
@@ -248,17 +195,15 @@ func TestCreateSubscription(t *testing.T) {
 		},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			ma := &mockApp{}
+			ms := &mockStore{}
 			if r.appErr == stacktrace.ErrorCode(0) {
-				ma.On("SearchISAs", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
-					[]*ridmodels.IdentificationServiceArea(nil), nil)
-				ma.On("InsertSubscription", mock.Anything, r.wantSubscription).Return(
-					r.wantSubscription, nil,
+				ms.On("Transact", mock.Anything, mock.Anything).Return(
+					&operations.SubscriptionResult{Subscription: r.wantSubscription}, nil,
 				)
 			}
-			s := &Server{App: ma}
+			s := &Server{Store: ms}
 
-			respSet = s.CreateSubscription(context.Background(), &restapi.CreateSubscriptionRequest{
+			respSet = s.CreateSubscription(newTestContext(), &restapi.CreateSubscriptionRequest{
 				Id: restapi.SubscriptionUUID(r.id.String()),
 				Body: &restapi.CreateSubscriptionParameters{
 					Callbacks: r.callbacks,
@@ -271,7 +216,7 @@ func TestCreateSubscription(t *testing.T) {
 			} else {
 				require.NotNil(t, respSet.Response200)
 			}
-			require.True(t, ma.AssertExpectations(t))
+			require.True(t, ms.AssertExpectations(t))
 		})
 	}
 }
@@ -279,33 +224,37 @@ func TestCreateSubscription(t *testing.T) {
 func TestCreateSubscriptionResponseIncludesISAs(t *testing.T) {
 	isas := []*ridmodels.IdentificationServiceArea{
 		{
-			ID:    dssmodels.ID("8265221b-9528-4d45-900d-59a148e13850"),
-			Owner: dssmodels.Owner("me-myself-and-i"),
-			URL:   "https://no/place/like/home",
+			ID:            dssmodels.ID("8265221b-9528-4d45-900d-59a148e13850"),
+			Owner:         dssmodels.Owner("me-myself-and-i"),
+			URL:           "https://no/place/like/home",
+			CellsVolume4D: &dssmodels.CellsVolume4D{},
 		},
 	}
 
 	cells := mustPolygonToCellIDs(&testdata.LoopPolygon)
 	sub := &ridmodels.Subscription{
-		ID:         "4348c8e5-0b1c-43cf-9114-2e67a4532765",
-		Owner:      "foo",
-		URL:        string(testdata.CallbackURL),
-		StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
-		EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
-		AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
-		AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
-		Cells:      cells,
+		ID:    "4348c8e5-0b1c-43cf-9114-2e67a4532765",
+		Owner: "foo",
+		URL:   string(testdata.CallbackURL),
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
+			EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
+			AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
+			AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
+			Cells:      cells,
+		},
 	}
 
-	ma := &mockApp{}
+	ms := &mockStore{}
 
-	ma.On("SearchISAs", mock.Anything, cells, mock.Anything, mock.Anything).Return(isas, nil)
-	ma.On("InsertSubscription", mock.Anything, sub).Return(sub, nil)
+	ms.On("Transact", mock.Anything, mock.Anything).Return(
+		&operations.SubscriptionResult{Subscription: sub, ISAs: isas}, nil,
+	)
 	s := &Server{
-		App: ma,
+		Store: ms,
 	}
 
-	respSet := s.CreateSubscription(context.Background(), &restapi.CreateSubscriptionRequest{
+	respSet := s.CreateSubscription(newTestContext(), &restapi.CreateSubscriptionRequest{
 		Id: restapi.SubscriptionUUID(sub.ID.String()),
 		Body: &restapi.CreateSubscriptionParameters{
 			Callbacks: restapi.SubscriptionCallbacks{
@@ -316,7 +265,7 @@ func TestCreateSubscriptionResponseIncludesISAs(t *testing.T) {
 		Auth: api.AuthorizationResult{ClientID: &testdata.Owner},
 	})
 	require.NotNil(t, respSet.Response200)
-	require.True(t, ma.AssertExpectations(t))
+	require.True(t, ms.AssertExpectations(t))
 
 	require.Equal(t, []restapi.IdentificationServiceArea{
 		{
@@ -338,7 +287,7 @@ func TestGetSubscription(t *testing.T) {
 		{
 			name:         "subscription-is-returned-if-returned-from-app",
 			id:           dssmodels.ID(uuid.New().String()),
-			subscription: &ridmodels.Subscription{},
+			subscription: &ridmodels.Subscription{CellsVolume4D: &dssmodels.CellsVolume4D{}},
 		},
 		{
 			name:    "error-is-returned-if-returned-from-app",
@@ -347,12 +296,14 @@ func TestGetSubscription(t *testing.T) {
 		},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			ma := &mockApp{}
-			ma.On("GetSubscription", mock.Anything, r.id).Return(
+			mr := &mockRepo{}
+			ms := &mockStore{}
+			ms.On("Interact", mock.Anything).Return(mr, nil)
+			mr.On("GetSubscription", mock.Anything, r.id).Return(
 				r.subscription, nil,
 			)
 			s := &Server{
-				App: ma,
+				Store: ms,
 			}
 
 			respSet = s.GetSubscription(context.Background(), &restapi.GetSubscriptionRequest{
@@ -363,34 +314,24 @@ func TestGetSubscription(t *testing.T) {
 			} else {
 				require.NotNil(t, respSet.Response200)
 			}
-			require.True(t, ma.AssertExpectations(t))
+			require.True(t, mr.AssertExpectations(t))
+			require.True(t, ms.AssertExpectations(t))
 		})
 	}
 }
 
 func TestSearchSubscriptionsFailsIfOwnerMissingFromContext(t *testing.T) {
-	var (
-		ma = &mockApp{}
-		s  = &Server{
-			App: ma,
-		}
-	)
+	s := &Server{}
 
 	respSet := s.SearchSubscriptions(context.Background(), &restapi.SearchSubscriptionsRequest{
 		Area: (*restapi.GeoPolygonString)(&testdata.Loop),
 	})
 
 	require.NotNil(t, respSet.Response403)
-	require.True(t, ma.AssertExpectations(t))
 }
 
 func TestSearchSubscriptionsFailsForInvalidArea(t *testing.T) {
-	var (
-		ma = &mockApp{}
-		s  = &Server{
-			App: ma,
-		}
-	)
+	s := &Server{}
 
 	respSet := s.SearchSubscriptions(context.Background(), &restapi.SearchSubscriptionsRequest{
 		Area: (*restapi.GeoPolygonString)(&testdata.LoopWithOddNumberOfCoordinates),
@@ -398,26 +339,26 @@ func TestSearchSubscriptionsFailsForInvalidArea(t *testing.T) {
 	})
 
 	require.NotNil(t, respSet.Response400)
-	require.True(t, ma.AssertExpectations(t))
 }
 
 func TestSearchSubscriptions(t *testing.T) {
-	var (
-		ma = &mockApp{}
-		s  = &Server{
-			App: ma,
-		}
-	)
+	mr := &mockRepo{}
+	ms := &mockStore{}
+	s := &Server{
+		Store: ms,
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	ma.On("SearchSubscriptionsByOwner", mock.Anything, mock.Anything, dssmodels.Owner(testdata.Owner)).Return(
+	ms.On("Interact", mock.Anything).Return(mr, nil)
+	mr.On("SearchSubscriptionsByOwner", mock.Anything, mock.Anything, dssmodels.Owner(testdata.Owner)).Return(
 		[]*ridmodels.Subscription{
 			{
 				ID:                dssmodels.ID(uuid.New().String()),
 				Owner:             dssmodels.Owner(testdata.Owner),
 				URL:               "https://no/place/like/home",
 				NotificationIndex: 42,
+				CellsVolume4D:     &dssmodels.CellsVolume4D{},
 			},
 		}, error(nil),
 	)
@@ -428,7 +369,8 @@ func TestSearchSubscriptions(t *testing.T) {
 
 	require.NotNil(t, respSet.Response200)
 	require.Len(t, respSet.Response200.Subscriptions, 1)
-	require.True(t, ma.AssertExpectations(t))
+	require.True(t, mr.AssertExpectations(t))
+	require.True(t, ms.AssertExpectations(t))
 }
 
 func TestCreateISA(t *testing.T) {
@@ -448,52 +390,17 @@ func TestCreateISA(t *testing.T) {
 			extents:    testdata.LoopVolume4D,
 			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
 			wantISA: &ridmodels.IdentificationServiceArea{
-				ID:         "4348c8e5-0b1c-43cf-9114-2e67a4532765",
-				URL:        "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-				Owner:      "foo",
-				Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
-				StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
-				EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
-				AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
-				AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
-			},
-		},
-		{
-			name:       "missing-extents",
-			id:         dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-			appErr:     dsserr.BadRequest,
-			wantErr:    &respSet.Response400,
-		},
-		{
-			name:       "missing-extents-spatial-volume",
-			id:         dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			extents:    restapi.Volume4D{},
-			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-			appErr:     dsserr.BadRequest,
-			wantErr:    &respSet.Response400,
-		},
-		{
-			name: "missing-spatial-volume-footprint",
-			id:   dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			extents: restapi.Volume4D{
-				SpatialVolume: restapi.Volume3D{},
-			},
-			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-			appErr:     dsserr.BadRequest,
-			wantErr:    &respSet.Response400,
-		},
-		{
-			name: "missing-spatial-volume-footprint",
-			id:   dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
-			extents: restapi.Volume4D{
-				SpatialVolume: restapi.Volume3D{
-					Footprint: restapi.GeoPolygon{},
+				ID:    "4348c8e5-0b1c-43cf-9114-2e67a4532765",
+				URL:   "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
+				Owner: "foo",
+				CellsVolume4D: &dssmodels.CellsVolume4D{
+					Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
+					StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
+					EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
+					AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
+					AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
 				},
 			},
-			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-			appErr:     dsserr.BadRequest,
-			wantErr:    &respSet.Response400,
 		},
 		{
 			name:    "missing-flights-url",
@@ -502,15 +409,22 @@ func TestCreateISA(t *testing.T) {
 			appErr:  dsserr.BadRequest,
 			wantErr: &respSet.Response400,
 		},
+		{
+			name:       "missing-extents",
+			id:         dssmodels.ID("4348c8e5-0b1c-43cf-9114-2e67a4532765"),
+			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
+			appErr:     dsserr.BadRequest,
+			wantErr:    &respSet.Response400,
+		},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			ma := &mockApp{}
+			ms := &mockStore{}
 			if r.wantISA != nil {
-				ma.On("InsertISA", mock.Anything, r.wantISA).Return(
-					r.wantISA, []*ridmodels.Subscription(nil), nil)
+				ms.On("Transact", mock.Anything, mock.Anything).Return(
+					&operations.ISAResult{ISA: r.wantISA}, nil)
 			}
 			s := &Server{
-				App: ma,
+				Store: ms,
 			}
 
 			respSet = s.CreateIdentificationServiceArea(context.Background(), &restapi.CreateIdentificationServiceAreaRequest{
@@ -526,7 +440,7 @@ func TestCreateISA(t *testing.T) {
 			} else {
 				require.NotNil(t, respSet.Response200)
 			}
-			require.True(t, ma.AssertExpectations(t))
+			require.True(t, ms.AssertExpectations(t))
 		})
 	}
 }
@@ -550,16 +464,18 @@ func TestUpdateISA(t *testing.T) {
 			flightsURL: "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
 			version:    testdata.Version,
 			wantISA: &ridmodels.IdentificationServiceArea{
-				ID:         "4348c8e5-0b1c-43cf-9114-2e67a4532765",
-				URL:        "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
-				Owner:      "foo",
-				Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
-				StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
-				EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
-				AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
-				AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
-				Writer:     "locality value",
-				Version:    testdata.Version,
+				ID:      "4348c8e5-0b1c-43cf-9114-2e67a4532765",
+				URL:     "https://testdummy.interuss.org/interuss/dss/pkg/geo/testdata/testdata",
+				Owner:   "foo",
+				Writer:  "locality value",
+				Version: testdata.Version,
+				CellsVolume4D: &dssmodels.CellsVolume4D{
+					Cells:      mustPolygonToCellIDs(&testdata.LoopPolygon),
+					StartTime:  mustTimestamp(testdata.LoopVolume4D.TimeStart),
+					EndTime:    mustTimestamp(testdata.LoopVolume4D.TimeEnd),
+					AltitudeHi: (*float32)(testdata.LoopVolume3D.AltitudeHi),
+					AltitudeLo: (*float32)(testdata.LoopVolume3D.AltitudeLo),
+				},
 			},
 		},
 		{
@@ -580,13 +496,13 @@ func TestUpdateISA(t *testing.T) {
 		},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			ma := &mockApp{}
+			ms := &mockStore{}
 			if r.wantISA != nil {
-				ma.On("UpdateISA", mock.Anything, r.wantISA).Return(
-					r.wantISA, []*ridmodels.Subscription(nil), nil)
+				ms.On("Transact", mock.Anything, mock.Anything).Return(
+					&operations.ISAResult{ISA: r.wantISA}, nil)
 			}
 			s := &Server{
-				App:      ma,
+				Store:    ms,
 				Locality: "locality value",
 			}
 			respSet = s.UpdateIdentificationServiceArea(context.Background(), &restapi.UpdateIdentificationServiceAreaRequest{
@@ -603,52 +519,48 @@ func TestUpdateISA(t *testing.T) {
 			} else {
 				require.NotNil(t, respSet.Response200)
 			}
-			require.True(t, ma.AssertExpectations(t))
+			require.True(t, ms.AssertExpectations(t))
 		})
 	}
 }
 
 func TestDeleteIdentificationServiceAreaRequiresOwnerInContext(t *testing.T) {
-	var (
-		id = uuid.New().String()
-		ma = &mockApp{}
-
-		s = &Server{
-			App: ma,
-		}
-	)
+	id := uuid.New().String()
+	s := &Server{}
 
 	respSet := s.DeleteIdentificationServiceArea(context.Background(), &restapi.DeleteIdentificationServiceAreaRequest{
 		Id: restapi.EntityUUID(id),
 	})
 
 	require.NotNil(t, respSet.Response403)
-	require.True(t, ma.AssertExpectations(t))
 }
 
 func TestDeleteIdentificationServiceArea(t *testing.T) {
 	var (
 		id = dssmodels.ID(uuid.New().String())
-		ma = &mockApp{}
+		ms = &mockStore{}
 
 		s = &Server{
-			App: ma,
+			Store: ms,
 		}
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	ma.On("DeleteISA", mock.Anything, id, dssmodels.Owner(testdata.Owner), mock.Anything).Return(
-		&ridmodels.IdentificationServiceArea{
-			ID:      id,
-			Owner:   dssmodels.Owner("me-myself-and-i"),
-			URL:     "https://no/place/like/home",
-			Version: testdata.Version,
-		},
-		[]*ridmodels.Subscription{
-			{
-				NotificationIndex: 42,
-				URL:               "https://no/place/like/home",
+	ms.On("Transact", mock.Anything, mock.Anything).Return(
+		&operations.ISAResult{
+			ISA: &ridmodels.IdentificationServiceArea{
+				ID:            id,
+				Owner:         dssmodels.Owner("me-myself-and-i"),
+				URL:           "https://no/place/like/home",
+				Version:       testdata.Version,
+				CellsVolume4D: &dssmodels.CellsVolume4D{},
+			},
+			Subscriptions: []*ridmodels.Subscription{
+				{
+					NotificationIndex: 42,
+					URL:               "https://no/place/like/home",
+				},
 			},
 		}, error(nil),
 	)
@@ -659,26 +571,26 @@ func TestDeleteIdentificationServiceArea(t *testing.T) {
 
 	require.NotNil(t, respSet.Response200)
 	require.Len(t, respSet.Response200.Subscribers, 1)
-	require.True(t, ma.AssertExpectations(t))
+	require.True(t, ms.AssertExpectations(t))
 }
 
 func TestSearchIdentificationServiceAreas(t *testing.T) {
-	var (
-		ma = &mockApp{}
+	mr := &mockRepo{}
+	ms := &mockStore{}
+	s := &Server{
+		Store: ms,
+	}
 
-		s = &Server{
-			App: ma,
-		}
-	)
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(newTestContext(), timeout)
 	defer cancel()
-	ma.On("SearchISAs", mock.Anything, mock.Anything, (*time.Time)(nil), (*time.Time)(nil)).Return(
+	ms.On("Interact", mock.Anything).Return(mr, nil)
+	mr.On("SearchISAs", mock.Anything, mock.Anything, mock.Anything, (*time.Time)(nil)).Return(
 		[]*ridmodels.IdentificationServiceArea{
 			{
-				ID:    dssmodels.ID(uuid.New().String()),
-				Owner: dssmodels.Owner("me-myself-and-i"),
-				URL:   "https://no/place/like/home",
+				ID:            dssmodels.ID(uuid.New().String()),
+				Owner:         dssmodels.Owner("me-myself-and-i"),
+				URL:           "https://no/place/like/home",
+				CellsVolume4D: &dssmodels.CellsVolume4D{},
 			},
 		}, error(nil),
 	)
@@ -689,7 +601,8 @@ func TestSearchIdentificationServiceAreas(t *testing.T) {
 
 	require.NotNil(t, respSet.Response200)
 	require.Len(t, respSet.Response200.ServiceAreas, 1)
-	require.True(t, ma.AssertExpectations(t))
+	require.True(t, mr.AssertExpectations(t))
+	require.True(t, ms.AssertExpectations(t))
 }
 
 func TestDefaultRegionCovererProducesResults(t *testing.T) {

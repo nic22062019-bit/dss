@@ -8,9 +8,9 @@ import (
 
 	dssmodels "github.com/interuss/dss/pkg/models"
 	scdmodels "github.com/interuss/dss/pkg/scd/models"
+	"github.com/interuss/dss/pkg/scd/repos"
 	dsssql "github.com/interuss/dss/pkg/sql"
 	"github.com/interuss/stacktrace"
-	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -63,7 +63,7 @@ func (u *repo) UpsertUssAvailability(ctx context.Context, s *scdmodels.UssAvaila
 	return s, nil
 }
 
-func (u *repo) fetchAvailabilities(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) ([]*scdmodels.UssAvailabilityStatus, error) {
+func (u *repo) fetchAvailabilities(ctx context.Context, q dsssql.Queryable, query string, args ...any) ([]*scdmodels.UssAvailabilityStatus, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error in query: %s", query)
@@ -93,7 +93,7 @@ func (u *repo) fetchAvailabilities(ctx context.Context, q dsssql.Queryable, quer
 	return payload, nil
 }
 
-func (u *repo) fetchAvailability(ctx context.Context, q dsssql.Queryable, query string, args ...interface{}) (*scdmodels.UssAvailabilityStatus, error) {
+func (u *repo) fetchAvailability(ctx context.Context, q dsssql.Queryable, query string, args ...any) (*scdmodels.UssAvailabilityStatus, error) {
 	availabilities, err := u.fetchAvailabilities(ctx, q, query, args...)
 	if err != nil {
 		return nil, err // No need to Propagate this error as this stack layer does not add useful information
@@ -102,7 +102,7 @@ func (u *repo) fetchAvailability(ctx context.Context, q dsssql.Queryable, query 
 		return nil, stacktrace.NewError("Query returned %d availabilities when only 0 or 1 was expected", len(availabilities))
 	}
 	if len(availabilities) == 0 {
-		return nil, pgx.ErrNoRows
+		return nil, repos.ErrNotFound
 	}
 	return availabilities[0], nil
 }

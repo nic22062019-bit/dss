@@ -19,6 +19,7 @@ import (
 type repo struct {
 	state      state
 	checkpoint state
+	eviction   *memstore.Eviction
 }
 
 // state is the serializable in-memory state.
@@ -31,24 +32,26 @@ type state struct {
 	OperationalIntents map[dssmodels.ID]*operationalIntentRecord
 	// Availabilities holds the stored USS availabilities keyed by USS Manager.
 	Availabilities map[dssmodels.Manager]*availabilityRecord
+	// EvictionConfig holds the eviction settings, nil until they are first set.
+	EvictionConfig *dssmodels.EvictionConfig
+	// LastEviction is the proposal timestamp of the last successful cleanup job, zero if none ran.
+	LastEviction time.Time
+	// EvictionDisabled holds whether the scheduled cleanup jobs are disabled.
+	EvictionDisabled bool
 }
 
-// constraintRecord is the gob-serializable representation of a Constraint. The
+// constraintRecord is the in-memory representation of a Constraint. The
 // model's OVN is never persisted: it is derived from UpdatedAt on read
 type constraintRecord struct {
-	ID            dssmodels.ID
-	Manager       dssmodels.Manager
-	Version       scdmodels.VersionNumber
-	StartTime     *time.Time
-	EndTime       *time.Time
-	USSBaseURL    string
-	AltitudeLower *float32
-	AltitudeUpper *float32
-	Cells         s2.CellUnion
-	UpdatedAt     time.Time
+	ID         dssmodels.ID
+	Manager    dssmodels.Manager
+	Version    scdmodels.VersionNumber
+	USSBaseURL string
+	Volume     *dssmodels.CellsVolume4D
+	UpdatedAt  time.Time
 }
 
-// subscriptionRecord is the gob-serializable representation of a Subscription.
+// subscriptionRecord is the in-memory representation of a Subscription.
 // The sqlstore stores the version column but always writes 0 and discards it on
 // read (the model Version is derived from UpdatedAt), so it is not kept here.
 type subscriptionRecord struct {
@@ -59,32 +62,28 @@ type subscriptionRecord struct {
 	NotifyForOperationalIntents bool
 	NotifyForConstraints        bool
 	ImplicitSubscription        bool
-	StartTime                   *time.Time
-	EndTime                     *time.Time
+	StartTime                   time.Time
+	EndTime                     time.Time
 	Cells                       s2.CellUnion
 	UpdatedAt                   time.Time
 }
 
-// operationalIntentRecord is the gob-serializable representation of an
+// operationalIntentRecord is the in-memory representation of an
 // OperationalIntent. USSRequestedOVN is empty when the OVN is DSS-generated.
 type operationalIntentRecord struct {
 	ID              dssmodels.ID
 	Manager         dssmodels.Manager
 	Version         scdmodels.VersionNumber
 	State           scdmodels.OperationalIntentState
-	StartTime       *time.Time
-	EndTime         *time.Time
 	USSBaseURL      string
 	SubscriptionID  *dssmodels.ID
-	AltitudeLower   *float32
-	AltitudeUpper   *float32
-	Cells           s2.CellUnion
 	USSRequestedOVN string
 	PastOVNs        []scdmodels.OVN
 	UpdatedAt       time.Time
+	CellsVolume4D   *dssmodels.CellsVolume4D
 }
 
-// availabilityRecord is the gob-serializable representation of a
+// availabilityRecord is the in-memory representation of a
 // UssAvailabilityStatus. The model's Version is derived from UpdatedAt on read.
 type availabilityRecord struct {
 	Uss          dssmodels.Manager
@@ -94,6 +93,7 @@ type availabilityRecord struct {
 
 func newRepo() *repo {
 	r := &repo{}
+	r.eviction = newEviction(r)
 	r.resetState()
 	return r
 }
@@ -123,15 +123,6 @@ func cellSet(cells s2.CellUnion) map[s2.CellID]struct{} {
 	return set
 }
 
-// coveringSet builds a lookup set from the spatial covering of a volume.
-func coveringSet(v4d *dssmodels.Volume4D) (map[s2.CellID]struct{}, error) {
-	cells, err := v4d.CalculateSpatialCovering()
-	if err != nil {
-		return nil, stacktrace.Propagate(err, "Could not calculate spatial covering")
-	}
-	return cellSet(cells), nil
-}
-
 // overlaps reports whether any cell is present in set (equivalent to the SQL
 // "cells && $x" array-overlap operator).
 func overlaps(cells s2.CellUnion, set map[s2.CellID]struct{}) bool {
@@ -143,80 +134,80 @@ func overlaps(cells s2.CellUnion, set map[s2.CellID]struct{}) bool {
 	return false
 }
 
-// overlapsTime reports whether the [start, end] interval of a record intersects the one of v4d
+// overlapsTime reports whether the [start, end] interval of a record intersects the one of cellsVolume
 // (equivalent to the SQL "COALESCE(starts_at <= $end, true) AND COALESCE(ends_at >= $start, true)").
-func overlapsTime(start, end *time.Time, v4d *dssmodels.Volume4D) bool {
-	if start != nil && v4d.EndTime != nil && start.After(*v4d.EndTime) { // TODO: Don't allow startup to be null, see #1492
+func overlapsTime(start, end time.Time, cellsVolume *dssmodels.CellsVolume4D) bool {
+	if cellsVolume.EndTime != nil && start.After(*cellsVolume.EndTime) {
 		return false
 	}
-	if end != nil && v4d.StartTime != nil && end.Before(*v4d.StartTime) { // TODO: Don't allow endtime to be null, see #1492
+	if cellsVolume.StartTime != nil && end.Before(*cellsVolume.StartTime) {
 		return false
 	}
 	return true
 }
 
-type expiringRecord interface {
-	endTime() *time.Time
-	lastUpdate() time.Time
+func requireExtentTimes(start, end *time.Time) error {
+	if start == nil {
+		return stacktrace.NewError("Start time must be provided")
+	}
+	if end == nil {
+		return stacktrace.NewError("End time must be provided")
+	}
+	return nil
 }
 
-func (rec *subscriptionRecord) endTime() *time.Time { return rec.EndTime }
+type expiringRecord interface {
+	endTime() time.Time
+}
 
-func (rec *subscriptionRecord) lastUpdate() time.Time { return rec.UpdatedAt }
+func (rec *subscriptionRecord) endTime() time.Time { return rec.EndTime }
 
-func (rec *operationalIntentRecord) endTime() *time.Time { return rec.EndTime }
+func (rec *operationalIntentRecord) endTime() time.Time { return *rec.CellsVolume4D.EndTime }
 
-func (rec *operationalIntentRecord) lastUpdate() time.Time { return rec.UpdatedAt }
-
-// listExpired returns the records whose end time is at or before threshold, falling back on the
-// last update time when the end time is unknown. A limit of 0 means unlimited.
-func listExpired[R expiringRecord](store map[dssmodels.ID]R, threshold time.Time, limit int) []R {
-	var out []R
-	for _, rec := range store {
-		// (ends_at IS NOT NULL AND ends_at <= threshold) OR (ends_at IS NULL AND updated_at <= threshold)
-		if t := rec.endTime(); t != nil { // TODO: Don't allow endtime to be null, see #1492
-			if t.After(threshold) {
-				continue
-			}
-		} else if rec.lastUpdate().After(threshold) {
-			continue
-		}
-		out = append(out, rec)
-
-		if limit > 0 && len(out) >= limit { // mirror SQL "LIMIT MaxResultLimit"
-			break
+// listExpired returns the sorted IDs of the records whose end time is at or before threshold.
+func listExpired[R expiringRecord](store map[dssmodels.ID]R, threshold time.Time) []dssmodels.ID {
+	var out []dssmodels.ID
+	for id, rec := range store {
+		// ends_at <= threshold
+		if !rec.endTime().After(threshold) {
+			out = append(out, id)
 		}
 	}
+	slices.Sort(out)
 	return out
+}
+
+// deleteExpired deletes up to limit records whose end time is at or before threshold and returns their IDs.
+// The limit applies to the IDs sorted by listExpired to ensure deterministic behavior.
+// A limit of 0 means unlimited.
+func deleteExpired[R expiringRecord](store map[dssmodels.ID]R, threshold time.Time, limit int) []dssmodels.ID {
+	ids := listExpired(store, threshold)
+	if limit > 0 && len(ids) > limit {
+		ids = ids[:limit]
+	}
+	for _, id := range ids {
+		delete(store, id)
+	}
+	return ids
 }
 
 func (rec *constraintRecord) clone() *constraintRecord {
 	cp := *rec
-	cp.Cells = slices.Clone(rec.Cells)
-	cp.StartTime = utils.ClonePtr(rec.StartTime)
-	cp.EndTime = utils.ClonePtr(rec.EndTime)
-	cp.AltitudeLower = utils.ClonePtr(rec.AltitudeLower)
-	cp.AltitudeUpper = utils.ClonePtr(rec.AltitudeUpper)
+	cp.Volume = rec.Volume.Clone()
 	return &cp
 }
 
 func (rec *subscriptionRecord) clone() *subscriptionRecord {
 	cp := *rec
 	cp.Cells = slices.Clone(rec.Cells)
-	cp.StartTime = utils.ClonePtr(rec.StartTime)
-	cp.EndTime = utils.ClonePtr(rec.EndTime)
 	return &cp
 }
 
 func (rec *operationalIntentRecord) clone() *operationalIntentRecord {
 	cp := *rec
-	cp.Cells = slices.Clone(rec.Cells)
 	cp.PastOVNs = slices.Clone(rec.PastOVNs)
-	cp.StartTime = utils.ClonePtr(rec.StartTime)
-	cp.EndTime = utils.ClonePtr(rec.EndTime)
 	cp.SubscriptionID = utils.ClonePtr(rec.SubscriptionID)
-	cp.AltitudeLower = utils.ClonePtr(rec.AltitudeLower)
-	cp.AltitudeUpper = utils.ClonePtr(rec.AltitudeUpper)
+	cp.CellsVolume4D = rec.CellsVolume4D.Clone()
 	return &cp
 }
 
@@ -249,6 +240,9 @@ func (s state) clone() state {
 		Subscriptions:      subs,
 		OperationalIntents: ois,
 		Availabilities:     avails,
+		EvictionConfig:     s.EvictionConfig,
+		LastEviction:       s.LastEviction,
+		EvictionDisabled:   s.EvictionDisabled,
 	}
 }
 

@@ -21,7 +21,7 @@ const (
 	updateISAFields = "id, url, cells, starts_at, ends_at, writer, updated_at"
 )
 
-func (r *repo) fetchISAs(ctx context.Context, query string, args ...interface{}) ([]*ridmodels.IdentificationServiceArea, error) {
+func (r *repo) fetchISAs(ctx context.Context, query string, args ...any) ([]*ridmodels.IdentificationServiceArea, error) {
 	rows, err := r.Query(ctx, query, args...)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "Error in query: %s", query)
@@ -33,7 +33,7 @@ func (r *repo) fetchISAs(ctx context.Context, query string, args ...interface{})
 
 	var writer pgtype.Text
 	for rows.Next() {
-		i := new(ridmodels.IdentificationServiceArea)
+		i := &ridmodels.IdentificationServiceArea{CellsVolume4D: &dssmodels.CellsVolume4D{}}
 
 		var updateTime time.Time
 
@@ -62,7 +62,7 @@ func (r *repo) fetchISAs(ctx context.Context, query string, args ...interface{})
 	return payload, nil
 }
 
-func (r *repo) fetchISA(ctx context.Context, query string, args ...interface{}) (*ridmodels.IdentificationServiceArea, error) {
+func (r *repo) fetchISA(ctx context.Context, query string, args ...any) (*ridmodels.IdentificationServiceArea, error) {
 	isas, err := r.fetchISAs(ctx, query, args...)
 	if err != nil {
 		return nil, err // No need to Propagate this error as this stack layer does not add useful information
@@ -210,34 +210,31 @@ func (r *repo) SearchISAs(ctx context.Context, cells s2.CellUnion, earliest *tim
 	return r.fetchISAs(ctx, isasInCellsQuery, earliest, latest, dssql.CellUnionToCellIds(cells), dssmodels.MaxResultLimit)
 }
 
-// ListExpiredISAs lists all expired ISAs based on writer.
-// The function queries both empty writer and null writer when passing empty string as a writer.
-func (r *repo) ListExpiredISAs(ctx context.Context, writer string, threshold time.Time) ([]*ridmodels.IdentificationServiceArea, error) {
-	if len(writer) == 0 {
-		isasInCellsQuery := fmt.Sprintf(`
-            SELECT
-                %s
-            FROM
-                identification_service_areas
-            WHERE
-                ends_at <= $1
-            AND
-                (writer = '' OR writer IS NULL)
-            LIMIT $2`, isaFields)
-		return r.fetchISAs(ctx, isasInCellsQuery, threshold, dssmodels.MaxResultLimit)
-	}
-
-	isasInCellsQuery := fmt.Sprintf(`
+// ListExpiredISAs lists the IDs of all expired ISAs.
+func (r *repo) ListExpiredISAs(ctx context.Context, threshold time.Time) ([]dssmodels.ID, error) {
+	return dssql.FetchIDs(ctx, r.Queryable, `
         SELECT
-            %s
+            id
         FROM
             identification_service_areas
         WHERE
-            ends_at <= $1
-        AND
-            writer = $2
-        LIMIT $3`, isaFields)
-	return r.fetchISAs(ctx, isasInCellsQuery, threshold, writer, dssmodels.MaxResultLimit)
+            ends_at <= $1`, threshold)
+}
+
+// DeleteExpiredISAs deletes up to `limit` expired ISAs and returns the
+// IDs of the deleted ISAs. A limit of 0 means unlimited.
+func (r *repo) DeleteExpiredISAs(ctx context.Context, threshold time.Time, limit int) ([]dssmodels.ID, error) {
+	expiredQuery, args := dssql.AppendLimitClause(`
+			SELECT id
+			FROM identification_service_areas
+			WHERE ends_at <= $1`, []any{threshold}, limit)
+	deleteExpiredQuery := fmt.Sprintf(`
+		WITH expired AS (%s
+		)
+		DELETE FROM identification_service_areas
+		WHERE id IN (SELECT id FROM expired)
+		RETURNING id`, expiredQuery)
+	return dssql.FetchIDs(ctx, r.Queryable, deleteExpiredQuery, args...)
 }
 
 func (r *repo) CountISAs(ctx context.Context) (int64, error) {

@@ -1,7 +1,7 @@
 # See values.schema.json for schema description
 
 dss:
-  image: docker.io/interuss/dss:v0.15.0 # See https://hub.docker.com/r/interuss/dss/tags for official image releases.
+  image: docker.io/interuss/dss:v0.24.0 # See https://hub.docker.com/r/interuss/dss/tags for official image releases.
   # When running local images in minikube, uncomment the following line
   # imagePullPolicy: Never
   conf:
@@ -13,6 +13,7 @@ dss:
     jwksKeyTtl: ''
     hostname: dss.example.com
     publicEndpoint: https://dss.example.com
+    enableRid: true
     enableScd: true
     enableScdGlobalLock: false
     enableTimeBasedNotificationIndex: false
@@ -22,7 +23,7 @@ dss:
 
 cockroachdb:
   enabled: true
-  # See https://github.com/cockroachdb/helm-charts/blob/master/cockroachdb/values.yaml
+  # See https://github.com/cockroachdb/helm-charts/blob/master/cockroachdb-legacy/values.yaml
   image:
     tag: v24.1.3
   fullnameOverride: dss-cockroachdb
@@ -59,9 +60,24 @@ yugabyte:
       placement_zone: "zone-1"
 
   # If you join a yugabyte cluster, set the masterAddresses there
-  # masterAddresses: "yb-master-0.yb-masters.default.svc.cluster.local:7100,yb-master-1.yb-masters.default.svc.cluster.local:7100,yb-master-2.yb-masters.default.svc.cluster.local:7100"
+  # masterAddresses: "yb-master-0.yb-masters.${NAMESPACE}.svc.cluster.local:7100,yb-master-1.yb-masters.${NAMESPACE}.svc.cluster.local:7100,yb-master-2.yb-masters.${NAMESPACE}.svc.cluster.local:7100"
+
+raft:
+  enabled: false
+  # The nodes deployed by this release.
+  nodes:
+    - endpoint: "endpoint1:30211"
+
+  # Same on every node of the pool
+  clusterID: 1
+  # Required: mutual TLS material of the Raft listeners
+  tlsSecret: dss.raft.certs 
 
 loadBalancers:
+  # One entry per raft.nodes entry, matched by index (first entry = first node).
+  raft:
+    - ip: 192.168.0.41
+#      subnet: subnet-xxx # for aws only
   cockroachdbNodes:
     - ip: 192.168.0.21
 #      subnet: subnet-xxx # for aws only
@@ -95,7 +111,33 @@ prometheus:
   server:
     persistentVolume:
       storageClass: standard  # If you need a specfic storage class, set it there
+#  alertmanager:  # Uncomment to enable alerting by email
+#    enabled: true
+#    config:
+#      global:
+#        smtp_smarthost: smtp.example.com:587
+#        smtp_from: dss@example.com
+#        smtp_auth_username: dss@example.com
+#        smtp_auth_password: password
+#      receivers:
+#        - name: dss-team
+#          email_configs:
+#            - to: team@example.com
 
 grafana:
   persistence:
     storageClassName: standard  # If you need a specfic storage class, set it there
+#  alerting:  # Uncomment with prometheus.alertmanager
+#    alerting.yaml:
+#      apiVersion: 1
+#      contactPoints:
+#        - orgId: 1
+#          name: alertmanager
+#          receivers:
+#            - uid: alertmanager
+#              type: prometheus-alertmanager
+#              settings:
+#                url: http://dss-alertmanager:9093
+#      policies:
+#        - orgId: 1
+#          receiver: alertmanager

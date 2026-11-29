@@ -62,24 +62,24 @@ func TestSearchOperationalIntents(t *testing.T) {
 	_, err := r.UpsertOperationalIntent(ctx, sampleOperationalIntent())
 	require.NoError(t, err)
 
-	res, err := r.SearchOperationalIntents(ctx, volume4D(cells, nil, nil, nil, nil))
+	res, err := r.SearchOperationalIntents(ctx, cellsVolume4D(cells, nil, nil, nil, nil))
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 
 	// Altitude window entirely above the operational intent excludes it.
 	var lo float32 = 200
-	res, err = r.SearchOperationalIntents(ctx, volume4D(cells, nil, nil, &lo, nil))
+	res, err = r.SearchOperationalIntents(ctx, cellsVolume4D(cells, nil, nil, &lo, nil))
 	require.NoError(t, err)
 	require.Empty(t, res)
 
 	// Altitude window entirely below the operational intent excludes it.
 	var hi float32 = 10
-	res, err = r.SearchOperationalIntents(ctx, volume4D(cells, nil, nil, nil, &hi))
+	res, err = r.SearchOperationalIntents(ctx, cellsVolume4D(cells, nil, nil, nil, &hi))
 	require.NoError(t, err)
 	require.Empty(t, res)
 
-	// Missing footprint is a bad request.
-	_, err = r.SearchOperationalIntents(ctx, &dssmodels.Volume4D{})
+	// Missing cells is a bad request.
+	_, err = r.SearchOperationalIntents(ctx, &dssmodels.CellsVolume4D{})
 	require.Error(t, err)
 }
 
@@ -117,39 +117,45 @@ var (
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start1,
-		EndTime:        &end1,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub1ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells:      cells,
+			StartTime:  &start1,
+			EndTime:    &end1,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+		},
 	}
 	oi2 = &scdmodels.OperationalIntent{
 		ID:             oi2ID,
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start2,
-		EndTime:        &end2,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub2ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells:      cells,
+			StartTime:  &start2,
+			EndTime:    &end2,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+		},
 	}
 	oi3 = &scdmodels.OperationalIntent{
 		ID:             oi3ID,
 		Manager:        "unittest",
 		Version:        1,
 		State:          scdmodels.OperationalIntentStateAccepted,
-		StartTime:      &start3,
-		EndTime:        &end3,
 		USSBaseURL:     "https://dummy.uss",
 		SubscriptionID: &sub3ID,
-		AltitudeLower:  &altLow,
-		AltitudeUpper:  &altHigh,
-		Cells:          cells,
+		CellsVolume4D: &dssmodels.CellsVolume4D{
+			Cells:      cells,
+			StartTime:  &start3,
+			EndTime:    &end3,
+			AltitudeLo: &altLow,
+			AltitudeHi: &altHigh,
+		},
 	}
 )
 
@@ -203,12 +209,54 @@ func TestListExpiredOperationalIntents(t *testing.T) {
 			threshold := testCase.timeRef.Add(-testCase.ttl)
 			expired, err := r.ListExpiredOperationalIntents(ctx, threshold)
 			require.NoError(t, err)
-
-			expiredIDs := make([]dssmodels.ID, 0, len(expired))
-			for _, expiredOi := range expired {
-				expiredIDs = append(expiredIDs, expiredOi.ID)
-			}
-			require.ElementsMatch(t, expiredIDs, testCase.expired)
+			require.ElementsMatch(t, expired, testCase.expired)
 		})
 	}
+}
+
+func TestDeleteExpiredOperationalIntents(t *testing.T) {
+	ctx := writeCtx()
+	r := setUpStore(t)
+
+	for _, oi := range []*scdmodels.OperationalIntent{oi3, oi2, oi1} {
+		_, err := r.UpsertOperationalIntent(ctx, oi)
+		require.NoError(t, err)
+	}
+
+	// oi1 and oi2 are expired, oi3 is not.
+	threshold := time.Date(2024, time.September, 16, 14, 0, 0, 0, time.UTC)
+
+	deleted, err := r.DeleteExpiredOperationalIntents(ctx, threshold, 1)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{oi1ID}, deleted)
+
+	deleted, err = r.DeleteExpiredOperationalIntents(ctx, threshold, 0)
+	require.NoError(t, err)
+	require.Equal(t, []dssmodels.ID{oi2ID}, deleted)
+
+	expired, err := r.ListExpiredOperationalIntents(ctx, threshold)
+	require.NoError(t, err)
+	require.Empty(t, expired)
+	got, err := r.GetOperationalIntent(ctx, oi3ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
+func TestCircleOverlappingIntentIsDiscoverable(t *testing.T) {
+	ctx := writeCtx()
+	repo := setUpStore(t)
+	primary := dssmodels.GeoCircle{Center: dssmodels.LatLngPoint{Lat: 37.427636, Lng: -122.170502}, RadiusMeter: 15000}
+	secondary := dssmodels.GeoCircle{Center: dssmodels.LatLngPoint{Lat: 37.450505047, Lng: -122.003926497}, RadiusMeter: 20}
+	a, err := primary.CalculateCovering()
+	require.NoError(t, err)
+	b, err := secondary.CalculateCovering()
+	require.NoError(t, err)
+	op := sampleOperationalIntent()
+	op.Cells = a
+	_, err = repo.UpsertOperationalIntent(ctx, op)
+	require.NoError(t, err)
+	found, err := repo.SearchOperationalIntents(ctx, cellsVolume4D(b, &startTime, &endTime, &altLow, &altHigh))
+	require.NoError(t, err)
+	require.Len(t, found, 1, "An overlapping operational intent must be discoverable")
+	require.Equal(t, op.ID, found[0].ID)
 }

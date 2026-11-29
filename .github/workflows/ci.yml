@@ -4,6 +4,8 @@ on:
   push:
     branches:
     - master
+permissions:
+  contents: read
 jobs:
   hygiene-tests:
     name: Repository hygiene
@@ -15,12 +17,13 @@ jobs:
         echo "Trigger: ${{ github.event_name }}"
         echo "Host: ${{ runner.os }}"
         echo "Repository: ${{ github.repository }}"
-        echo "Branch: ${{ github.ref }}"
+        echo "Branch: ${GITHUB_REF}"
         docker images
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: true
+        persist-credentials: false
     - name: Python lint
       run: make python-lint
     - name: Automated hygiene verification
@@ -36,6 +39,11 @@ jobs:
         git diff --exit-code -- '*.gen.go'  # Should not have been changed by previous steps
         make apis
         git diff --exit-code -- '*.gen.go'  # Should not have been changed my make apis
+    - name: Ensure files don't change when generating protos
+      run: |
+        git diff --exit-code -- '*.pb.go'  # Should not have been changed by previous steps
+        make protos
+        git diff --exit-code -- '*.pb.go'  # Should not have been changed by make protos
     - name: Ensure files don't change when running hygiene
       run: |
         git diff --exit-code
@@ -53,13 +61,14 @@ jobs:
         echo "Trigger: ${{ github.event_name }}"
         echo "Host: ${{ runner.os }}"
         echo "Repository: ${{ github.repository }}"
-        echo "Branch: ${{ github.ref }}"
+        echo "Branch: ${GITHUB_REF}"
         docker images
         go env
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: true
+        persist-credentials: false
     - name: Deployment infrastructure tests
       run: make evaluate-tanka
     - name: Go unit tests
@@ -68,6 +77,8 @@ jobs:
       run: make test-go-units-crdb
     - name: Build dss image
       run: make build-dss
+    - name: Check dss image version
+      run: build/check-image-version.sh interuss-local/dss
     - name: Tear down any pre-existing local DSS instance
       run: make down-locally
     - name: Start local DSS instance
@@ -86,7 +97,7 @@ jobs:
       run: make coverage-report-go
     - name: Save coverage data
       if: startsWith(github.ref, 'refs/heads/master')
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
         name: coverage-data
         path: coverage.out
@@ -106,8 +117,14 @@ jobs:
         exclude:
           - db: crdb
             flags: ""
+        # Raft does not support the flags above as it executes requests sequentially.
+        include:
+          - db: raft
+            flags: ""
+          - db: raft-cluster
+            flags: ""
     env:
-      COMPOSE_PROFILES: ${{ matrix.db == 'yugabyte' && 'with-yugabyte' || '' }}
+      COMPOSE_PROFILES: ${{ matrix.db == 'yugabyte' && 'with-yugabyte' || matrix.db == 'raft' && 'with-raft' || '' }}
       CORE_SERVICE_EXTRA_FLAGS: ${{ matrix.flags }}
     steps:
       - name: Job information
@@ -116,15 +133,26 @@ jobs:
           echo "Trigger: ${{ github.event_name }}"
           echo "Host: ${{ runner.os }}"
           echo "Repository: ${{ github.repository }}"
-          echo "Branch: ${{ github.ref }}"
+          echo "Branch: ${GITHUB_REF}"
           docker images
           go env
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           submodules: true
+          persist-credentials: false
       - name: Build dss image
         run: make build-dss
+      - name: Deploy a 3-node raft cluster
+        if: matrix.db == 'raft-cluster'
+        run: |
+          echo "LOCAL_RUN_SCRIPT=build/dev/ci_infra/run_locally.sh" >> "$GITHUB_ENV"
+          echo "NUM_USS=3" >> "$GITHUB_ENV"
+          echo "CORE_SERVICE_CONTAINER=ci_infra_1-1-dss_loadbalancer-1" >> "$GITHUB_ENV"
+          echo "OAUTH_CONTAINER=ci_infra_1-1-oauth-1" >> "$GITHUB_ENV"
+          echo "EVICT_CONTAINER=ci_infra_1-1-dss-1" >> "$GITHUB_ENV"
+          echo "EVICT_STORE=raft" >> "$GITHUB_ENV"
+          echo "DSS_DOCKER_NETWORK=interop_ecosystem_network" >> "$GITHUB_ENV"
       - name: Tear down any pre-existing local DSS instance
         run: make down-locally
       - name: Start local DSS instance
@@ -137,8 +165,40 @@ jobs:
         run: make evict-locally
       - name: Run security tests against local DSS instance
         run: make security-locally
+      - name: Dump raft cluster logs
+        if: always() && matrix.db == 'raft-cluster'
+        run: |
+          mkdir -p raft-cluster-logs
+          for c in $(docker ps -a --format '{{.Names}}' | grep '^ci_infra_' || true); do
+            docker logs "$c" > "raft-cluster-logs/${c}.log" 2>&1 || true
+          done
+      - name: Upload raft cluster logs
+        if: always() && matrix.db == 'raft-cluster'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: raft-cluster-logs
+          path: raft-cluster-logs
       - name: Bring down local DSS instance
         run: make down-locally
+
+  check-docs:
+    name: Documentation build and validation
+    runs-on: ubuntu-latest
+    steps:
+    - name: Job information
+      run: |
+        echo "Job information"
+        echo "Trigger: ${{ github.event_name }}"
+        echo "Host: ${{ runner.os }}"
+        echo "Repository: ${{ github.repository }}"
+        echo "Branch: ${GITHUB_REF}"
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        fetch-depth: 0 # the git-revision-date-localized plugin needs the history
+        persist-credentials: false
+    - name: Build and validate documentation in strict mode
+      run: make check-docs
 
   certificates-management-tests:
     name: Certificate management tests
@@ -150,12 +210,13 @@ jobs:
         echo "Trigger: ${{ github.event_name }}"
         echo "Host: ${{ runner.os }}"
         echo "Repository: ${{ github.repository }}"
-        echo "Branch: ${{ github.ref }}"
+        echo "Branch: ${GITHUB_REF}"
         docker images
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: true
+        persist-credentials: false
     - name: Tests
       run: cd test/certificates-management/ && python test.py
 
@@ -169,11 +230,12 @@ jobs:
         echo "Trigger: ${{ github.event_name }}"
         echo "Host: ${{ runner.os }}"
         echo "Repository: ${{ github.repository }}"
-        echo "Branch: ${{ github.ref }}"
+        echo "Branch: ${GITHUB_REF}"
         docker images
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: true
+        persist-credentials: false
     - name: Check migrations
       run: ./test/migrations/up_and_down.sh

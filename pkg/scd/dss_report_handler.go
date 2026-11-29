@@ -9,6 +9,7 @@ import (
 	restapi "github.com/interuss/dss/pkg/api/scdv1"
 	dsserr "github.com/interuss/dss/pkg/errors"
 	"github.com/interuss/dss/pkg/logging"
+	scdmodels "github.com/interuss/dss/pkg/scd/models"
 	"github.com/interuss/stacktrace"
 	"go.uber.org/zap"
 )
@@ -53,6 +54,20 @@ func (a *Server) MakeDssReport(ctx context.Context, req *restapi.MakeDssReportRe
 			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(req.BodyParseError, dsserr.BadRequest, "Malformed params"))}}
 	}
 
+	if req.Body.Exchange.RequestTime == (restapi.Time{}) {
+		return restapi.MakeDssReportResponseSet{Response400: &restapi.ErrorResponse{
+			Message: dsserr.Handle(ctx, stacktrace.NewErrorWithCode(dsserr.BadRequest, "Missing exchange request time"))}}
+	}
+
+	_, err := scdmodels.FromTime(&req.Body.Exchange.RequestTime)
+	if err == nil {
+		_, err = scdmodels.FromTime(req.Body.Exchange.ResponseTime)
+	}
+	if err != nil {
+		return restapi.MakeDssReportResponseSet{Response400: &restapi.ErrorResponse{
+			Message: dsserr.Handle(ctx, stacktrace.PropagateWithCode(err, dsserr.BadRequest, "Invalid exchange time"))}}
+	}
+
 	report, err := a.DSSReportHandler.Handle(ctx, req)
 
 	if err != nil {
@@ -62,7 +77,7 @@ func (a *Server) MakeDssReport(ctx context.Context, req *restapi.MakeDssReportRe
 		case dsserr.BadRequest:
 			return restapi.MakeDssReportResponseSet{Response400: errResp}
 		case dsserr.PermissionDenied:
-			return restapi.MakeDssReportResponseSet{Response403: errResp}
+			return restapi.MakeDssReportResponseSet{Response403: &api.ClientErrorBody{Message: errResp.Message}}
 		default:
 			return restapi.MakeDssReportResponseSet{Response500: &api.InternalServerErrorBody{
 				ErrorMessage: *dsserr.Handle(ctx, err)}}
